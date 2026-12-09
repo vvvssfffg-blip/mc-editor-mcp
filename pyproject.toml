@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mc-editor-mcp"
+version = "0.2.0"
+description = "MCP server and native Sunshine ExtPlugin bridge for NetEase Minecraft Editor (MCStudio / MC_Editor)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=1.2.0",
+    "pydantic>=2.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+mc-editor-mcp = "mc_editor_mcp.server:main"
+
+[project.urls]
+Homepage = "https://github.com/vvvssfffg-blip/mc-editor-mcp"
+Repository = "https://github.com/vvvssfffg-blip/mc-editor-mcp"
+
+[tool.setuptools.packages.find]
+where = ["src"]
