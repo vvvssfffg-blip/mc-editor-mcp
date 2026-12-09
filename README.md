@@ -10,6 +10,9 @@
 
 如果这个开源项目帮你在网易 MC 模组开发中省下了大量时间，欢迎点个 **Star** ⭐，也欢迎随心请作者喝杯咖啡，支持项目持续维护与更新！
 
+<details>
+<summary><b>☕ 点击展开打赏收款码（微信 / 支付宝）</b></summary>
+<br />
 <div align="center">
   <table>
     <tr>
@@ -24,6 +27,7 @@
     </tr>
   </table>
 </div>
+</details>
 
 ---
 
