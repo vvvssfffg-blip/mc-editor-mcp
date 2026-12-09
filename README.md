@@ -6,6 +6,27 @@
 
 ---
 
+## 支持与打赏
+
+如果这个开源项目帮你在网易 MC 模组开发中省下了大量时间，欢迎点个 **Star** ⭐，也欢迎随心请作者喝杯咖啡，支持项目持续维护与更新！
+
+<div align="center">
+  <table>
+    <tr>
+      <td align="center">
+        <img src="assets/donate_wechat.png" width="180" alt="微信赞赏码" /><br />
+        <b>微信支付</b>
+      </td>
+      <td align="center">
+        <img src="assets/donate_alipay.png" width="180" alt="支付宝收款码" /><br />
+        <b>支付宝</b>
+      </td>
+    </tr>
+  </table>
+</div>
+
+---
+
 ## 一、架构设计
 
 ```text
