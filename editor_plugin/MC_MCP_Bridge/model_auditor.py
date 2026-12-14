@@ -40,7 +40,7 @@ def _rot_point(pt, pivot, rot_deg):
     rz = math.radians(float(rot_deg[2]))
     if abs(rx) > 1e-6:
         c, s = math.cos(rx), math.sin(rx)
-        y, z = y * c - z * s, y * s + z * c
+        y, z = y * c + z * s, -y * s + z * c
     if abs(ry) > 1e-6:
         c, s = math.cos(ry), math.sin(ry)
         x, z = x * c + z * s, -x * s + z * c
@@ -173,7 +173,7 @@ def audit_single_geometry(gid, tex_w, tex_h, bones, eps_plane=0.035):
                 tuple(round(float(x), 1) for x in crot) if crot else (),
             ))
 
-            # Box-UV check (only for classic [u, v] box UV, not per-face dict UV)
+            # Box-UV & Per-Face UV check
             uv = c.get("uv")
             if isinstance(uv, list) and len(uv) >= 2:
                 if any(abs(v - round(v)) > 1e-4 for v in (w, h, d)):
@@ -212,6 +212,44 @@ def audit_single_geometry(gid, tex_w, tex_h, bones, eps_plane=0.035):
                             break
                     if hit_other is not None and len(uv_overlaps) < 10:
                         uv_overlaps.append({"bone": bname, "cube_a": hit_other, "cube_b": cube_idx})
+            elif isinstance(uv, dict):
+                # Per-face UV check (Bedrock 1.12+ {"north": {"uv": [u, v], "uv_size": [uw, vh]}, ...})
+                hit_other = None
+                for fname, fobj in uv.items():
+                    if not isinstance(fobj, dict):
+                        continue
+                    fuv = fobj.get("uv")
+                    fsize = fobj.get("uv_size")
+                    if not (isinstance(fuv, list) and len(fuv) >= 2 and isinstance(fsize, list) and len(fsize) >= 2):
+                        continue
+                    u_a = float(fuv[0])
+                    v_a = float(fuv[1])
+                    u_b = u_a + float(fsize[0])
+                    v_b = v_a + float(fsize[1])
+                    umin, umax = min(u_a, u_b), max(u_a, u_b)
+                    vmin, vmax = min(v_a, v_b), max(v_a, v_b)
+                    if umin < -1e-4 or vmin < -1e-4 or umax > tex_w + 1e-4 or vmax > tex_h + 1e-4:
+                        uv_oob.append({
+                            "bone": bname, "cube": cube_idx, "face": fname,
+                            "uv": [umin, vmin], "uv_max": [umax, vmax], "tex": [tex_w, tex_h],
+                        })
+                    elif check_uv_grid:
+                        ix0 = int(math.floor(umin + 1e-5))
+                        ix1 = int(math.ceil(umax - 1e-5))
+                        iy0 = int(math.floor(vmin + 1e-5))
+                        iy1 = int(math.ceil(vmax - 1e-5))
+                        face_key = (cube_idx, fname)
+                        for yy in range(iy0, iy1):
+                            for xx in range(ix0, ix1):
+                                prev = uv_owner.get((xx, yy))
+                                if prev is not None and prev != face_key and prev != cube_idx:
+                                    hit_other = prev
+                                    break
+                                uv_owner[(xx, yy)] = face_key
+                            if hit_other is not None:
+                                break
+                if hit_other is not None and len(uv_overlaps) < 10:
+                    uv_overlaps.append({"bone": bname, "cube_a": str(hit_other), "cube_b": cube_idx})
 
             x0, x1 = ox - inf, ox + w + inf
             y0, y1 = oy - inf, oy + h + inf
@@ -238,12 +276,37 @@ def audit_single_geometry(gid, tex_w, tex_h, bones, eps_plane=0.035):
             cube_quads.append((bname, quads))
             cube_idx += 1
 
+        pm_fp = ()
+        pm = b.get("poly_mesh")
+        if isinstance(pm, dict):
+            pm_pos = pm.get("positions") or []
+            pm_uvs = pm.get("uvs") or []
+            pm_polys = pm.get("polys") or []
+            norm_uv = bool(pm.get("normalized_uvs", False))
+            for pt in pm_pos:
+                if isinstance(pt, (list, tuple)) and len(pt) >= 3:
+                    wp = transform_chain((float(pt[0]), float(pt[1]), float(pt[2])), bname)
+                    if min_y is None or wp[1] < min_y:
+                        min_y = wp[1]
+            for ui, uv_p in enumerate(pm_uvs):
+                if isinstance(uv_p, (list, tuple)) and len(uv_p) >= 2:
+                    uu, vv = float(uv_p[0]), float(uv_p[1])
+                    if norm_uv:
+                        if uu < -1e-4 or vv < -1e-4 or uu > 1.0 + 1e-4 or vv > 1.0 + 1e-4:
+                            uv_oob.append({"bone": bname, "poly_uv": ui, "uv": [uu, vv], "normalized": True})
+                    else:
+                        if uu < -1e-4 or vv < -1e-4 or uu > tex_w + 1e-4 or vv > tex_h + 1e-4:
+                            uv_oob.append({"bone": bname, "poly_uv": ui, "uv": [uu, vv], "tex": [tex_w, tex_h]})
+            first_p = tuple(round(float(x), 1) for x in pm_pos[0]) if pm_pos else ()
+            pm_fp = (len(pm_pos), len(pm_polys), first_p)
+
         fp_sig.append((
             bname,
             b.get("parent"),
             tuple(round(float(x), 1) for x in (b.get("pivot") or ())),
             tuple(round(float(x), 1) for x in (b.get("rotation") or ())),
             tuple(cubes_fp),
+            pm_fp,
         ))
 
     coplanar_pairs = []
@@ -322,6 +385,29 @@ def audit_project_models(project_root, eps_plane=0.035):
     texture_mismatches = []
 
     for rp in rp_dirs:
+        known_animations = set()
+        known_anim_controllers = set()
+        known_render_controllers = set()
+        for sub_dir, key_field, target_set in (
+            ("animations", "animations", known_animations),
+            ("animation_controllers", "animation_controllers", known_anim_controllers),
+            ("render_controllers", "render_controllers", known_render_controllers),
+        ):
+            sdir = os.path.join(rp, sub_dir)
+            if os.path.isdir(sdir):
+                for dirpath, _dirs, files in os.walk(sdir):
+                    for fn in sorted(files):
+                        if not fn.lower().endswith(".json"):
+                            continue
+                        try:
+                            with open(os.path.join(dirpath, fn), "r", encoding="utf-8-sig") as f:
+                                sdata = json.load(f)
+                            sec = sdata.get(key_field)
+                            if isinstance(sec, dict):
+                                target_set.update(sec.keys())
+                        except Exception:
+                            pass
+
         models_dir = os.path.join(rp, "models")
         if os.path.isdir(models_dir):
             for dirpath, _dirs, files in os.walk(models_dir):
@@ -377,6 +463,35 @@ def audit_project_models(project_root, eps_plane=0.035):
                                     default_geo_rep = geo_by_id[gid]
                             elif not gid.startswith(("geometry.humanoid", "geometry.player", "geometry.pig", "geometry.cow")):
                                 broken_entity_refs.append({"file": rel, "kind": "missing_geometry", "ref": gid})
+                    anims = desc.get("animations") or {}
+                    if isinstance(anims, dict):
+                        for _ak, aid in anims.items():
+                            if not isinstance(aid, str):
+                                continue
+                            if aid.startswith("animation.") and not aid.startswith(
+                                ("animation.common.", "animation.humanoid.", "animation.player.", "animation.quadruped.")
+                            ):
+                                if known_animations and aid not in known_animations:
+                                    broken_entity_refs.append({"file": rel, "kind": "missing_animation", "ref": aid})
+                            elif aid.startswith("controller.animation."):
+                                if known_anim_controllers and aid not in known_anim_controllers:
+                                    broken_entity_refs.append({"file": rel, "kind": "missing_animation_controller", "ref": aid})
+                    rcs = desc.get("render_controllers") or []
+                    if isinstance(rcs, list):
+                        for rc_entry in rcs:
+                            rc_id = rc_entry if isinstance(rc_entry, str) else (next(iter(rc_entry.keys()), "") if isinstance(rc_entry, dict) else "")
+                            if rc_id.startswith("controller.render.") and not rc_id.startswith(
+                                (
+                                    "controller.render.default",
+                                    "controller.render.armor",
+                                    "controller.render.item_default",
+                                    "controller.render.player",
+                                    "controller.render.zombie",
+                                    "controller.render.cow",
+                                )
+                            ):
+                                if known_render_controllers and rc_id not in known_render_controllers:
+                                    broken_entity_refs.append({"file": rel, "kind": "missing_render_controller", "ref": rc_id})
                     for tkey, tpath in texs.items():
                         if not isinstance(tpath, str):
                             continue

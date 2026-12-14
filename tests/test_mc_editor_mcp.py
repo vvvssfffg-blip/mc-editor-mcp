@@ -266,6 +266,10 @@ class _StrictMCProxy:
         self.calls.append(("ReloadAddon", ()))
         return self.svc.make_cb(True)
 
+    def ReloadMap(self):
+        self.calls.append(("ReloadMap", ()))
+        return self.svc.make_cb(True)
+
     def ReloadParts(self, addonPath):
         self.calls.append(("ReloadParts", (addonPath,)))
         return self.svc.make_cb(addonPath)
@@ -1901,6 +1905,168 @@ def test_field_report_12_issues_fixes(monkeypatch, running_bridge, tmp_path: Pat
     assert fn_info["callable"] is True
     assert "signature" in fn_info and "pos" in fn_info["signature"]
     assert "doc" in fn_info
+
+
+def test_v022_blank_white_hot_reload_and_model_auditor_fixes(running_bridge, tmp_path: Path):
+    """Covers v0.2.2 fixes: all-white blank frame detection, RPC hot reload, per-face UV, poly_mesh, and anim/rc refs."""
+    acc: _FakeAccessor = running_bridge["accessor"]
+    client: EditorBridgeClient = running_bridge["client"]
+
+    # 1. _is_bgra_all_black detects both pure-black and pure-white blank frames
+    assert _is_bgra_all_black(b"\x00\x00\x00\xff" * 16, 4, 4) is True
+    assert _is_bgra_all_black(b"\xff\xff\xff\xff" * 16, 4, 4) is True
+    assert _is_bgra_all_black(b"\x20\x40\x60\xff" * 16, 4, 4) is False
+
+    # 2. hot_reload_entities invokes MC.ReloadAddon, addonCtrl.refreshModelInfo, and MC.ReloadMap RPC
+    hr = client.call("hot_reload_entities", {"reload_addon": True, "reload_map": True})
+    assert hr["ok"] is True
+    assert hr["results"]["rpc_ReloadAddon"] is True
+    assert hr["results"]["rpc_ReloadMap"] is True
+    assert hr["results"]["refreshModelInfo"]["result"] == "models_refreshed"
+    called_methods = [m for m, _ in acc.mc_proxy.calls]
+    assert "ReloadAddon" in called_methods and "ReloadMap" in called_methods
+
+    # 3. model_auditor: Per-Face UV OOB/overlap, poly_mesh min_y + normalized UV + unique fp, anim/rc ref audit
+    proj = tmp_path / "proj_v022_audit"
+    rp = proj / "resource_pack_v022"
+    _write_manifest(rp, "resources", "88888888-8888-4888-8888-888888888880")
+    (rp / "models" / "entity").mkdir(parents=True)
+    (rp / "entity").mkdir(parents=True)
+    (rp / "animations").mkdir(parents=True)
+    (rp / "animation_controllers").mkdir(parents=True)
+    (rp / "render_controllers").mkdir(parents=True)
+    (rp / "textures" / "entity").mkdir(parents=True)
+    (rp / "textures" / "entity" / "mob.png").write_bytes(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x40\x00\x00\x00\x40\x08\x06\x00\x00\x00"
+    )
+    (rp / "animations" / "demo.animation.json").write_text(
+        json.dumps({"format_version": "1.8.0", "animations": {"animation.demo.ok": {}}}), encoding="utf-8"
+    )
+    (rp / "animation_controllers" / "demo.ac.json").write_text(
+        json.dumps({"format_version": "1.10.0", "animation_controllers": {"controller.animation.demo.ok": {}}}),
+        encoding="utf-8",
+    )
+    (rp / "render_controllers" / "demo.rc.json").write_text(
+        json.dumps({"format_version": "1.8.0", "render_controllers": {"controller.render.demo.ok": {}}}),
+        encoding="utf-8",
+    )
+
+    # Model A: Per-face UV OOB + overlap
+    (rp / "models" / "entity" / "perface.geo.json").write_text(
+        json.dumps(
+            {
+                "format_version": "1.12.0",
+                "minecraft:geometry": [
+                    {
+                        "description": {"identifier": "geometry.demo_perface", "texture_width": 64, "texture_height": 64},
+                        "bones": [
+                            {
+                                "name": "body",
+                                "pivot": [0, 0, 0],
+                                "cubes": [
+                                    {
+                                        "origin": [-4, 0, -4],
+                                        "size": [8, 8, 8],
+                                        "uv": {
+                                            "north": {"uv": [0, 0], "uv_size": [8, 8]},
+                                            "south": {"uv": [0, 0], "uv_size": [8, 8]},
+                                            "east": {"uv": [60, 0], "uv_size": [10, 8]},
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Models B & C: Two distinct poly_mesh models (must NOT collide as duplicate silhouettes; B clips ground & OOB UV)
+    (rp / "models" / "entity" / "poly_a.geo.json").write_text(
+        json.dumps(
+            {
+                "format_version": "1.12.0",
+                "minecraft:geometry": [
+                    {
+                        "description": {"identifier": "geometry.demo_poly_a", "texture_width": 64, "texture_height": 64},
+                        "bones": [
+                            {
+                                "name": "mesh",
+                                "pivot": [0, 0, 0],
+                                "poly_mesh": {
+                                    "normalized_uvs": True,
+                                    "positions": [[0, -2.0, 0], [4, 4, 0], [0, 4, 4]],
+                                    "uvs": [[0.0, 0.0], [1.5, 0.5], [0.5, 0.5]],
+                                    "polys": [[[0, 0, 0], [1, 0, 1], [2, 0, 2]]],
+                                },
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (rp / "models" / "entity" / "poly_b.geo.json").write_text(
+        json.dumps(
+            {
+                "format_version": "1.12.0",
+                "minecraft:geometry": [
+                    {
+                        "description": {"identifier": "geometry.demo_poly_b", "texture_width": 64, "texture_height": 64},
+                        "bones": [
+                            {
+                                "name": "mesh",
+                                "pivot": [0, 0, 0],
+                                "poly_mesh": {
+                                    "normalized_uvs": True,
+                                    "positions": [[2, 1.0, 0], [6, 5, 0], [2, 5, 4]],
+                                    "uvs": [[0.0, 0.0], [0.5, 0.5], [0.2, 0.5]],
+                                    "polys": [[[0, 0, 0], [1, 0, 1], [2, 0, 2]]],
+                                },
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Client entity referencing missing animation / ac / rc + allowed vanilla humanoid animation
+    (rp / "entity" / "demo_mob.entity.json").write_text(
+        json.dumps(
+            {
+                "format_version": "1.10.0",
+                "minecraft:client_entity": {
+                    "description": {
+                        "identifier": "demo:mob",
+                        "geometry": {"default": "geometry.demo_perface"},
+                        "textures": {"default": "textures/entity/mob"},
+                        "animations": {
+                            "walk": "animation.humanoid.move",
+                            "bad_anim": "animation.demo.missing",
+                            "bad_ac": "controller.animation.demo.missing",
+                        },
+                        "render_controllers": ["controller.render.demo.missing"],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    rep = client.call("audit_models", {"project_path": str(proj)})
+    assert rep["ok"] is False
+    assert rep["summary"]["duplicate_silhouettes"] == 0
+    assert rep["summary"]["uv_out_of_bounds_models"] == 2
+    assert rep["summary"]["uv_overlap_models"] == 1
+    assert rep["summary"]["ground_clipping_models"] == 1
+    ref_kinds = {(r["kind"], r["ref"]) for r in rep["broken_entity_refs"]}
+    assert ("missing_animation", "animation.demo.missing") in ref_kinds
+    assert ("missing_animation_controller", "controller.animation.demo.missing") in ref_kinds
+    assert ("missing_render_controller", "controller.render.demo.missing") in ref_kinds
+    assert ("missing_animation", "animation.humanoid.move") not in ref_kinds
 
 
 # =============================================================================

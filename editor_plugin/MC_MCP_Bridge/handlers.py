@@ -84,17 +84,24 @@ SUB_EDITOR_KEY_MAP = {
 
 
 def _is_bgra_all_black(buf, width, height):
-    """Fast strided check whether a 32-bit BGRA buffer is 100% black (R=G=B=0)."""
+    """Fast strided check whether a 32-bit BGRA buffer is blank (100% black OR 100% white)."""
     total_pixels = int(width) * int(height)
     if total_pixels <= 0 or len(buf) < total_pixels * 4:
         return True
     step = max(1, total_pixels // 4096)
     mv = memoryview(buf)
+    all_black = True
+    all_white = True
     for px in range(0, total_pixels, step):
         off = px * 4
-        if mv[off] != 0 or mv[off + 1] != 0 or mv[off + 2] != 0:
+        b, g, r = mv[off], mv[off + 1], mv[off + 2]
+        if b != 0 or g != 0 or r != 0:
+            all_black = False
+        if b != 255 or g != 255 or r != 255:
+            all_white = False
+        if not all_black and not all_white:
             return False
-    return True
+    return all_black or all_white
 
 
 def _is_qimage_all_black(qimg):
@@ -1666,9 +1673,17 @@ def register_editor_handlers(registry, accessor=None):
     def _hot_reload_entities(params):
         results = {}
         mc_ctrl = acc.get_controller("MC")
-        if params.get("reload_addon", True) and mc_ctrl is not None:
-            ok, res = _call_maybe(mc_ctrl, ["reloadAddonData"])
-            results["reloadAddonData"] = {"invoked": ok, "result": _safe_serialize(res)}
+        if params.get("reload_addon", True):
+            if mc_ctrl is not None:
+                ok, res = _call_maybe(mc_ctrl, ["reloadAddonData"])
+                results["reloadAddonData"] = {"invoked": ok, "result": _safe_serialize(res)}
+                addon_ctrl = getattr(mc_ctrl, "addonCtrl", None) or getattr(mc_ctrl, "addonController", None)
+                ok_m, res_m = _call_maybe(addon_ctrl, ["refreshModelInfo"])
+                results["refreshModelInfo"] = {"invoked": ok_m, "result": _safe_serialize(res_m)}
+            try:
+                results["rpc_ReloadAddon"] = _safe_serialize(acc.call_rpc("MC", "ReloadAddon"))
+            except Exception as exc:
+                results["rpc_ReloadAddon_error"] = str(exc)
         tex_list = params.get("textures") or []
         geo_list = params.get("geometries") or []
         if tex_list or geo_list:
@@ -1686,9 +1701,15 @@ def register_editor_handlers(registry, accessor=None):
                     results["reloaded_geometries"] = len(g_res)
             except Exception as exc:
                 results["spark_hot_reload_note"] = str(exc)
-        if params.get("reload_map", False) and mc_ctrl is not None:
-            ok, res = _call_maybe(mc_ctrl, ["safeReloadMap", "reloadMap"])
-            results["reloadMap"] = {"invoked": ok, "result": _safe_serialize(res)}
+        if params.get("reload_map", False):
+            # Must invoke MC.ReloadMap RPC so embedded Minecraft.Windows.Editor.exe actually re-mounts newly added entities!
+            try:
+                results["rpc_ReloadMap"] = _safe_serialize(acc.call_rpc("MC", "ReloadMap"))
+            except Exception as exc:
+                results["rpc_ReloadMap_error"] = str(exc)
+                if mc_ctrl is not None:
+                    ok, res = _call_maybe(mc_ctrl, ["safeReloadMap", "reloadMap"])
+                    results["reloadMap_fallback"] = {"invoked": ok, "result": _safe_serialize(res)}
         return {"ok": True, "results": results}
 
     # =========================================================================
