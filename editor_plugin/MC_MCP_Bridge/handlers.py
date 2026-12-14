@@ -25,6 +25,7 @@ import time
 import traceback
 
 from .bridge_state import get_screenshots_dir
+from .model_auditor import audit_project_models
 from .registry import ActionError
 
 
@@ -302,6 +303,87 @@ def _win32_get_root_hwnd(hwnd):
         return int(root) if root else None
     except Exception:
         return None
+
+
+def _win32_is_window_occluded(hwnd):
+    """Return True if another unrelated top-level window sits above the center of hwnd."""
+    if os.name != "nt" or not hwnd:
+        return False
+    try:
+        class _POINT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        rect = _win32_get_window_rect(hwnd)
+        if not rect:
+            return False
+        cx = int((rect[0] + rect[2]) // 2)
+        cy = int((rect[1] + rect[3]) // 2)
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.WindowFromPoint.argtypes = [_POINT]
+        user32.WindowFromPoint.restype = ctypes.c_void_p
+        top_hwnd = user32.WindowFromPoint(_POINT(cx, cy))
+        if not top_hwnd:
+            return False
+        top_root = _win32_get_root_hwnd(int(top_hwnd)) or int(top_hwnd)
+        my_root = _win32_get_root_hwnd(int(hwnd)) or int(hwnd)
+        return top_root != my_root
+    except Exception:
+        return False
+
+
+def _find_best_main_window(acc, app=None):
+    """Find the real visible MC_Editor shell window (e.g. 2282x1169 MCTabbedWindow), avoiding hidden 285x100 Sunshine.MainWindow stubs."""
+    best = None
+    best_score = -1
+    if app is not None:
+        try:
+            for w in app.topLevelWidgets():
+                try:
+                    if not w.isVisible():
+                        continue
+                    ww = int(w.width())
+                    wh = int(w.height())
+                    if ww < 64 or wh < 64:
+                        continue
+                    area = ww * wh
+                    cls_name = type(w).__name__
+                    bonus = 100000000 if "TabbedWindow" in cls_name or "MainWindow" in cls_name else 0
+                    score = area + bonus
+                    if score > best_score:
+                        best_score = score
+                        best = w
+                except Exception:
+                    continue
+        except Exception:
+            pass
+    if best is not None:
+        return best
+    sunshine = acc.get_sunshine()
+    return getattr(sunshine, "MainWindow", None) if sunshine else None
+
+
+def _win32_focus_hwnd(hwnd):
+    """Restore (if minimized) and bring hwnd to foreground on Windows."""
+    if os.name != "nt" or not hwnd:
+        return False
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.IsIconic.argtypes = [ctypes.c_void_p]
+        user32.IsIconic.restype = ctypes.c_int
+        user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.ShowWindow.restype = ctypes.c_int
+        user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        user32.SetForegroundWindow.restype = ctypes.c_int
+        user32.BringWindowToTop.argtypes = [ctypes.c_void_p]
+        user32.BringWindowToTop.restype = ctypes.c_int
+        h = ctypes.c_void_p(int(hwnd))
+        if user32.IsIconic(h):
+            user32.ShowWindow(h, 9)  # SW_RESTORE
+        user32.BringWindowToTop(h)
+        user32.SetForegroundWindow(h)
+        return True
+    except Exception:
+        return False
 
 
 def _normalize_genesis_fill_args(call_args):
@@ -1199,7 +1281,7 @@ def register_editor_handlers(registry, accessor=None):
 
     @registry.register(
         name="capture_screenshot",
-        description="Capture PNG screenshot of MC_Editor viewport (requires valid embedded GameHwnd), main_window, or MC.TakePicture(width, height).",
+        description="Capture PNG screenshot of MC_Editor viewport (requires valid embedded GameHwnd), main_window (uses occlusion-free Qt grab first), or MC.TakePicture(width, height). Optional focus_first=True brings MC_Editor to front before capture.",
         category="core",
         params_schema={
             "type": "object",
@@ -1209,6 +1291,7 @@ def register_editor_handlers(registry, accessor=None):
                 "width": {"type": "integer"},
                 "height": {"type": "integer"},
                 "return_base64": {"type": "boolean"},
+                "focus_first": {"type": "boolean"},
             },
         },
         mutates=False,
@@ -1218,6 +1301,7 @@ def register_editor_handlers(registry, accessor=None):
         target = str(params.get("target") or "viewport").lower()
         out_path = params.get("output_path")
         return_b64 = bool(params.get("return_base64", False))
+        focus_first = bool(params.get("focus_first", False))
 
         if not out_path:
             ext = ".png"
@@ -1324,8 +1408,23 @@ def register_editor_handlers(registry, accessor=None):
         screen = app.primaryScreen()
 
         wid = None
+        mw = _find_best_main_window(acc, app)
         actual_target = target
         fallback_from = None
+
+        if focus_first and mw is not None:
+            try:
+                if hasattr(mw, "showNormal") and hasattr(mw, "isMinimized") and mw.isMinimized():
+                    mw.showNormal()
+                if hasattr(mw, "raise_"):
+                    mw.raise_()
+                if hasattr(mw, "activateWindow"):
+                    mw.activateWindow()
+                _win32_focus_hwnd(int(mw.winId()))
+                app.processEvents()
+                time.sleep(0.08)
+            except Exception:
+                pass
 
         if target == "viewport":
             # Guard against GameHwnd == 0 (which causes QScreen.grabWindow(0) to capture the entire user desktop!)
@@ -1337,13 +1436,6 @@ def register_editor_handlers(registry, accessor=None):
                 fallback_from = "viewport (embedded GameHwnd is 0 / unavailable)"
 
         if actual_target == "main_window" or not wid:
-            sunshine = acc.get_sunshine()
-            mw = getattr(sunshine, "MainWindow", None) if sunshine else None
-            if mw is None:
-                for w in app.topLevelWidgets():
-                    if w.isVisible():
-                        mw = w
-                        break
             if mw is None:
                 raise ActionError("No visible MC_Editor window found to capture")
             wid = int(mw.winId())
@@ -1354,11 +1446,26 @@ def register_editor_handlers(registry, accessor=None):
         cap_w = 0
         cap_h = 0
         saved_non_black = False
+        occluded_warning = None
+
+        # For main_window, try occlusion-free QWidget.grab() first so overlapping foreground apps are never captured!
+        if actual_target == "main_window" and mw is not None and hasattr(mw, "grab"):
+            try:
+                pm = mw.grab()
+                if pm is not None and not pm.isNull() and pm.width() >= 16 and pm.height() >= 16:
+                    qi = pm.toImage()
+                    if not _is_qimage_all_black(qi) and pm.save(out_path, "PNG"):
+                        captured_method = "QWidget.grab(main_window)"
+                        cap_w = int(pm.width())
+                        cap_h = int(pm.height())
+                        saved_non_black = True
+            except Exception:
+                pass
 
         # On Windows, QScreen.grabWindow(hwnd) uses GDI BitBlt which returns 100% black on DX11 Flip-Model
         # swapchains (Minecraft.Windows.Editor.exe). Try PrintWindow(PW_RENDERFULLCONTENT=2), root-crop PrintWindow,
-        # and DWM desktop BitBlt before falling back to QScreen.grabWindow!
-        if os.name == "nt":
+        # and DWM desktop BitBlt (with occlusion check!) before falling back to QScreen.grabWindow!
+        if not saved_non_black and os.name == "nt":
             win32_attempts = [("Win32.PrintWindow(PW_RENDERFULLCONTENT)", wid, False, None)]
             if actual_target == "viewport":
                 root_hwnd = _win32_get_root_hwnd(wid)
@@ -1366,13 +1473,16 @@ def register_editor_handlers(registry, accessor=None):
                     child_rect = _win32_get_window_rect(wid)
                     root_rect = _win32_get_window_rect(root_hwnd)
                     if child_rect and root_rect:
-                        crop = (
-                            child_rect[0] - root_rect[0],
-                            child_rect[1] - root_rect[1],
-                            child_rect[2] - child_rect[0],
-                            child_rect[3] - child_rect[1],
-                        )
-                        win32_attempts.append(("Win32.PrintWindow(root_crop)", root_hwnd, False, crop))
+                        crop_w = child_rect[2] - child_rect[0]
+                        crop_h = child_rect[3] - child_rect[1]
+                        if crop_w >= 16 and crop_h >= 16:
+                            crop = (
+                                child_rect[0] - root_rect[0],
+                                child_rect[1] - root_rect[1],
+                                crop_w,
+                                crop_h,
+                            )
+                            win32_attempts.append(("Win32.PrintWindow(root_crop)", root_hwnd, False, crop))
             win32_attempts.append(("Win32.DesktopBitBlt(DWM)", wid, True, None))
 
             last_bgra = None
@@ -1380,7 +1490,7 @@ def register_editor_handlers(registry, accessor=None):
             last_method = None
             for method_name, target_hwnd, use_desk, crop in win32_attempts:
                 bgra, bw, bh = _win32_capture_bgra(target_hwnd, use_desktop_dc=use_desk, crop_rect=crop)
-                if bgra and bw > 0 and bh > 0:
+                if bgra and bw >= 16 and bh >= 16:
                     last_bgra = bgra
                     last_dims = (bw, bh)
                     last_method = method_name
@@ -1390,6 +1500,11 @@ def register_editor_handlers(registry, accessor=None):
                             captured_method = method_name
                             cap_w, cap_h = bw, bh
                             saved_non_black = True
+                            if use_desk and _win32_is_window_occluded(target_hwnd):
+                                occluded_warning = (
+                                    "DesktopBitBlt succeeded while another window occluded MC_Editor; "
+                                    "call focus_editor_window or pass focus_first=True for an unobstructed viewport capture."
+                                )
                             break
 
             if not saved_non_black and last_bgra is not None and screen is None:
@@ -1422,17 +1537,159 @@ def register_editor_handlers(registry, accessor=None):
             "width": int(cap_w),
             "height": int(cap_h),
             "all_black": not saved_non_black,
+            "occluded_by_other_window": bool(occluded_warning),
         }
         if not saved_non_black:
             resp["warning"] = (
                 "Captured image appears completely black (editor window may be minimized, hidden, or occluded)."
             )
+        elif occluded_warning:
+            resp["warning"] = occluded_warning
         if fallback_from:
             resp["fallback_from"] = fallback_from
         if return_b64:
             with open(out_path, "rb") as f:
                 resp["base64_png"] = base64.b64encode(f.read()).decode("ascii")
         return resp
+
+    @registry.register(
+        name="focus_editor_window",
+        description="Restore (if minimized) and bring MC_Editor main window to the foreground for unobstructed viewport capture.",
+        category="core",
+        mutates=False,
+    )
+    def _focus_editor_window(params):
+        app = None
+        try:
+            from PyQt5.QtWidgets import QApplication
+            app = QApplication.instance()
+        except Exception:
+            pass
+        mw = _find_best_main_window(acc, app)
+        if mw is None:
+            raise ActionError("No MC_Editor window found to focus")
+        hwnd = int(mw.winId())
+        try:
+            if hasattr(mw, "isMinimized") and mw.isMinimized() and hasattr(mw, "showNormal"):
+                mw.showNormal()
+            if hasattr(mw, "raise_"):
+                mw.raise_()
+            if hasattr(mw, "activateWindow"):
+                mw.activateWindow()
+        except Exception:
+            pass
+        focused = _win32_focus_hwnd(hwnd)
+        return {
+            "ok": True,
+            "hwnd": hwnd,
+            "win32_focused": focused,
+            "occluded": _win32_is_window_occluded(hwnd),
+            "title": str(mw.windowTitle()) if hasattr(mw, "windowTitle") else "",
+        }
+
+    @registry.register(
+        name="start_playtest",
+        description="Trigger live MC_Editor Playtest / Debug C++ Game session (mode: 'debug_cpp', 'start_game', 'offline', or 'game_mode').",
+        category="core",
+        params_schema={
+            "type": "object",
+            "properties": {
+                "mode": {"type": "string", "enum": ["debug_cpp", "start_game", "offline", "game_mode"]},
+                "enable": {"type": "boolean"},
+            },
+        },
+        mutates=True,
+        allow_in_batch=False,
+    )
+    def _start_playtest(params):
+        mode = str(params.get("mode") or "debug_cpp").lower()
+        mc_ctrl = acc.get_controller("MC")
+        if mc_ctrl is None:
+            raise ActionError("MC.Controller is not available")
+        if mode == "game_mode":
+            enable = bool(params.get("enable", True))
+            ok, res = _call_maybe(mc_ctrl, ["setGameMode"], enable)
+            return {"ok": ok, "mode": mode, "enable": enable, "result": _safe_serialize(res)}
+        fn_map = {
+            "debug_cpp": ["runDebugCppGame", "onStartGame"],
+            "start_game": ["onStartGame", "runDebugCppGame"],
+            "offline": ["onStartGameOffline", "onStartGame"],
+        }
+        cands = fn_map.get(mode, ["runDebugCppGame"])
+        for fn_name in cands:
+            fn = getattr(mc_ctrl, fn_name, None)
+            if callable(fn):
+                res = fn()
+                return {"ok": True, "mode": mode, "method": "MCController.%s" % fn_name, "result": _safe_serialize(res)}
+        raise ActionError("No matching playtest method found on MC.Controller for mode '%s'" % mode)
+
+    @registry.register(
+        name="audit_models",
+        description="Audit all Bedrock .geo.json models and .entity.json texture/geometry links in the open project (or project_path) for coplanar Z-fighting flicker, duplicate/cloned silhouettes, Box-UV overlaps/OOB, non-integer sizes, ground clipping, and PNG size mismatches.",
+        category="core",
+        params_schema={
+            "type": "object",
+            "properties": {
+                "project_path": {"type": "string"},
+                "eps_plane": {"type": "number"},
+            },
+        },
+        mutates=False,
+        allow_in_batch=False,
+    )
+    def _audit_models(params):
+        proj_path = str(params.get("project_path") or "").strip()
+        if not proj_path:
+            snap = acc.get_project_snapshot()
+            proj_path = snap.get("project_path") or snap.get("level_path") or ""
+        if not proj_path or not os.path.isdir(proj_path):
+            raise ActionError("Valid project_path could not be resolved (pass project_path explicitly)", code=-32602)
+        eps_plane = float(params.get("eps_plane") if params.get("eps_plane") is not None else 0.035)
+        return audit_project_models(proj_path, eps_plane=eps_plane)
+
+    @registry.register(
+        name="hot_reload_entities",
+        description="Hot-reload modified entity geometries, textures, and addon definitions inside live MC_Editor.",
+        category="core",
+        params_schema={
+            "type": "object",
+            "properties": {
+                "textures": {"type": "array", "items": {"type": "string"}},
+                "geometries": {"type": "array", "items": {"type": "string"}},
+                "reload_addon": {"type": "boolean"},
+                "reload_map": {"type": "boolean"},
+            },
+        },
+        mutates=True,
+        allow_in_batch=False,
+    )
+    def _hot_reload_entities(params):
+        results = {}
+        mc_ctrl = acc.get_controller("MC")
+        if params.get("reload_addon", True) and mc_ctrl is not None:
+            ok, res = _call_maybe(mc_ctrl, ["reloadAddonData"])
+            results["reloadAddonData"] = {"invoked": ok, "result": _safe_serialize(res)}
+        tex_list = params.get("textures") or []
+        geo_list = params.get("geometries") or []
+        if tex_list or geo_list:
+            try:
+                from Spark.Controller.SparkRpcController import SparkRpcController
+                if tex_list:
+                    t_res = {}
+                    for tp in tex_list[:120]:
+                        t_res[str(tp)] = _safe_serialize(SparkRpcController.reloadTexture(str(tp)))
+                    results["reloaded_textures"] = len(t_res)
+                if geo_list:
+                    g_res = {}
+                    for gp in geo_list[:120]:
+                        g_res[str(gp)] = _safe_serialize(SparkRpcController.refreshGeometry(str(gp), True))
+                    results["reloaded_geometries"] = len(g_res)
+            except Exception as exc:
+                results["spark_hot_reload_note"] = str(exc)
+        if params.get("reload_map", False) and mc_ctrl is not None:
+            ok, res = _call_maybe(mc_ctrl, ["safeReloadMap", "reloadMap"])
+            results["reloadMap"] = {"invoked": ok, "result": _safe_serialize(res)}
+        return {"ok": True, "results": results}
 
     # =========================================================================
     # 2. 3D Scene / World / Camera / Entities / Commands (MCPluginClient)
@@ -1571,7 +1828,12 @@ def register_editor_handlers(registry, accessor=None):
         cmd = str(params["command"]).strip()
         if not cmd:
             raise ActionError("command must not be empty", code=-32602)
-        method = "EngineRunCmd" if params.get("use_engine_cmd", True) else "RunCommand"
+        # Minecraft slash commands (/summon, /time, /fill, /tp...) require RunCommand;
+        # EngineRunCmd only dispatches internal Sunshine/Engine functions and rejects '/...'.
+        use_eng = bool(params.get("use_engine_cmd", False))
+        if cmd.startswith("/"):
+            use_eng = False
+        method = "EngineRunCmd" if use_eng else "RunCommand"
         return {"command": cmd, "method": method, "result": acc.call_rpc("MC", method, args=[cmd])}
 
     @registry.register(
@@ -1670,7 +1932,7 @@ def register_editor_handlers(registry, accessor=None):
 
     @registry.register(
         name="create_entity",
-        description="Spawn an entity at (x, y, z) via verified MC.CreateEntityAtPos(identifyName, pos).",
+        description="Spawn an entity at (x, y, z) via verified MC.CreateEntityAtPos(identifyName, pos), with optional automatic fallback to MC.RunCommand('/summon ...') when CreateEntityAtPos returns null.",
         category="scene",
         params_schema={
             "type": "object",
@@ -1679,6 +1941,7 @@ def register_editor_handlers(registry, accessor=None):
                 "x": {"type": "number"},
                 "y": {"type": "number"},
                 "z": {"type": "number"},
+                "fallback_summon": {"type": "boolean"},
             },
             "required": ["identifier", "x", "y", "z"],
         },
@@ -1687,6 +1950,7 @@ def register_editor_handlers(registry, accessor=None):
     def _create_entity(params):
         ident = str(params["identifier"])
         pos = (float(params["x"]), float(params["y"]), float(params["z"]))
+        fallback_summon = bool(params.get("fallback_summon", True))
         snap = acc.get_project_snapshot()
         cur_ed = snap.get("current_editor")
         res = acc.call_rpc("MC", "CreateEntityAtPos", args=[ident, pos])
@@ -1694,9 +1958,16 @@ def register_editor_handlers(registry, accessor=None):
             "identifier": ident,
             "pos": list(pos),
             "current_editor": cur_ed,
+            "via": "MC.CreateEntityAtPos",
             "result": res,
         }
-        if res is None or res is False:
+        if (res is None or res is False) and fallback_summon:
+            cmd = "/summon %s %.2f %.2f %.2f" % (ident, pos[0], pos[1], pos[2])
+            sres = acc.call_rpc("MC", "RunCommand", args=[cmd])
+            resp["via"] = "fallback_RunCommand_summon"
+            resp["summon_command"] = cmd
+            resp["summon_result"] = sres
+        elif res is None or res is False:
             hints = []
             if cur_ed and str(cur_ed).lower() not in ("addon", "mc", "arena"):
                 hints.append(
@@ -1709,6 +1980,43 @@ def register_editor_handlers(registry, accessor=None):
             )
             resp["warning"] = " ".join(hints)
         return resp
+
+    @registry.register(
+        name="batch_summon_entities",
+        description="Summon a spaced grid/line of custom entities around (x, y, z) in one call for rapid visual showcase and inspection.",
+        category="scene",
+        params_schema={
+            "type": "object",
+            "properties": {
+                "identifiers": {"type": "array", "items": {"type": "string"}},
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "z": {"type": "number"},
+                "columns": {"type": "integer"},
+                "spacing": {"type": "number"},
+            },
+            "required": ["identifiers", "x", "y", "z"],
+        },
+        mutates=True,
+    )
+    def _batch_summon_entities(params):
+        idents = [str(i).strip() for i in (params.get("identifiers") or []) if str(i).strip()]
+        if not idents:
+            raise ActionError("identifiers must be a non-empty list", code=-32602)
+        ox = float(params["x"])
+        oy = float(params["y"])
+        oz = float(params["z"])
+        cols = max(1, int(params.get("columns") or 10))
+        spacing = max(1.5, float(params.get("spacing") if params.get("spacing") is not None else 4.0))
+        spawned = []
+        for idx, ident in enumerate(idents[:120]):
+            r, c = divmod(idx, cols)
+            px = round(ox + c * spacing, 2)
+            pz = round(oz + r * spacing, 2)
+            cmd = "/summon %s %.2f %.2f %.2f" % (ident, px, oy, pz)
+            sres = acc.call_rpc("MC", "RunCommand", args=[cmd])
+            spawned.append({"identifier": ident, "pos": [px, oy, pz], "result": sres})
+        return {"ok": True, "count": len(spawned), "origin": [ox, oy, oz], "columns": cols, "spacing": spacing, "spawned": spawned}
 
     @registry.register(
         name="delete_entities",
@@ -2390,22 +2698,29 @@ def register_editor_handlers(registry, accessor=None):
 
     @registry.register(
         name="inspect_editor",
-        description="Read-only reflection on live MC_Editor objects: 'sunshine', 'module:<Name>', 'plugin:<Name>', 'controller:<Name>', or 'rpc:<Name>' (uses real PluginClient signatures).",
+        description="Read-only reflection on live MC_Editor objects: 'sunshine', 'module:<Name>', 'plugin:<Name>', 'controller:<Name>', or 'rpc:<Name>' (supports optional 'filter' substring & 'plugin' alias).",
         category="reflection",
         params_schema={
             "type": "object",
             "properties": {
                 "target": {"type": "string"},
+                "plugin": {"type": "string"},
                 "attr_path": {"type": "string"},
+                "filter": {"type": "string"},
                 "include_private": {"type": "boolean"},
             },
-            "required": ["target"],
         },
         mutates=False,
     )
     def _inspect_editor(params):
-        target = str(params["target"]).strip()
+        raw_target = str(params.get("target") or "").strip()
+        raw_plugin = str(params.get("plugin") or "").strip()
+        if raw_plugin and (not raw_target or raw_target == "controller:MC"):
+            target = raw_plugin if ":" in raw_plugin else ("controller:" + raw_plugin)
+        else:
+            target = raw_target or "controller:MC"
         attr_path = str(params.get("attr_path") or "").strip()
+        filt = str(params.get("filter") or "").strip().lower()
         include_private = bool(params.get("include_private", False))
 
         obj = None
@@ -2441,6 +2756,8 @@ def register_editor_handlers(registry, accessor=None):
             if name.startswith("__"):
                 continue
             if not include_private and name.startswith("_"):
+                continue
+            if filt and filt not in name.lower():
                 continue
             try:
                 member = getattr(obj, name)

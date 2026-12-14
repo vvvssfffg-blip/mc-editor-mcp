@@ -9,7 +9,7 @@ import zipfile
 
 REPO = pathlib.Path(__file__).resolve().parent
 DIST_DIR = REPO / "dist"
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 ROOT_NAME = "mc-editor-mcp-rust-win64"
 ZIP_PATH = DIST_DIR / f"{ROOT_NAME}-v{VERSION}.zip"
 
@@ -70,7 +70,7 @@ BAT_GEN_CFG = (
     "pause\r\n"
 )
 
-GUIDE_MD = """# MC Editor MCP (Rust 原生独立版 v0.2.0) — 跨电脑部署指南
+GUIDE_MD = """# MC Editor MCP (Rust 原生独立版 v0.2.1) — 跨电脑部署指南
 
 本压缩包为 **Windows x64 独立免环境版**：
 - **`mc-editor-mcp.exe`** 为静态链接 CRT 的原生 Rust 单文件，**不需要**在目标电脑安装 Rust、Python 或 VC++ 运行库；
@@ -116,14 +116,14 @@ GUIDE_MD = """# MC Editor MCP (Rust 原生独立版 v0.2.0) — 跨电脑部署�
 > 若你的作品或编辑器位于非标准目录，可在同级增加 `"env"` 字段手动覆盖：
 > `"MCSTUDIO_WORK_ROOT"`、`"MCSTUDIO_EDITOR_DIR"`、`"MCSTUDIO_GAME_CONFIG_ROOT"`。
 
-保存后在 AI 客户端的 MCP 面板中点击刷新（Refresh）即可使用全部 **37 个工具** 与 **3 个只读资源**。
+保存后在 AI 客户端的 MCP 面板中点击刷新（Refresh）即可使用全部 **41 个工具** 与 **3 个只读资源**。
 
 ---
 
 ## 目录清单
 
 - `mc-editor-mcp.exe`：Rust 原生单文件 MCP 服务端（静态 CRT，内嵌官方 456 项白名单）
-- `editor_plugin/MC_MCP_Bridge/`：网易编辑器 `ExtPlugins` 桥接插件源码（8 个 `.py`）
+- `editor_plugin/MC_MCP_Bridge/`：网易编辑器 `ExtPlugins` 桥接插件源码（9 个 `.py`，含独立模型审计模块 `model_auditor.py`）
 - `install_plugin.ps1` / `一键安装编辑器插件.bat`：纯 PowerShell 零依赖安装与卸载脚本
 - `generate_mcp_config.ps1` / `一键生成MCP配置.bat`：自动探测本机路径并生成 MCP JSON 配置
 - `rust/`：完整 Rust 源码（不含 `target/`，如需自行二次开发可在 `rust/` 下执行 `cargo build --release`）

@@ -28,6 +28,7 @@ REQUIRED_PLUGIN_FILES = [
     "MC_MCP_Bridge/Plugin.py",
     "MC_MCP_Bridge/server.py",
     "MC_MCP_Bridge/handlers.py",
+    "MC_MCP_Bridge/model_auditor.py",
     "MC_MCP_Bridge/registry.py",
     "MC_MCP_Bridge/dispatcher.py",
     "MC_MCP_Bridge/bridge_state.py",
@@ -255,6 +256,9 @@ def launch_editor_for_project(project_dir: Path, editor_dir: Path | None = None)
     proc = subprocess.Popen(
         cmd,
         cwd=str(ed),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
     )
     return {

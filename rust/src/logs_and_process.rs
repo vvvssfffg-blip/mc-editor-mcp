@@ -2,7 +2,7 @@ use std::collections::{HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
 use walkdir::WalkDir;
@@ -18,6 +18,7 @@ pub const REQUIRED_PLUGIN_FILES: &[&str] = &[
     "Plugin.py",
     "server.py",
     "handlers.py",
+    "model_auditor.py",
     "registry.py",
     "dispatcher.py",
     "bridge_state.py",
@@ -351,7 +352,10 @@ pub fn launch_editor_for_project(project_dir: &Path, editor_dir: Option<&Path>) 
     let studio_json = project_dir.join("studio.json");
     let mut cmd_vec = vec![exe.to_string_lossy().into_owned()];
     let mut cmd = Command::new(&exe);
-    cmd.current_dir(&ed);
+    cmd.current_dir(&ed)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     if studio_json.is_file() {
         cmd.arg(&studio_json);
         cmd_vec.push(studio_json.to_string_lossy().into_owned());

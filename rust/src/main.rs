@@ -217,9 +217,9 @@ mod tests {
     }
 
     #[test]
-    fn test_all_37_tools_strict_json_schema_and_resources() {
+    fn test_all_41_tools_strict_json_schema_and_resources() {
         let tools = list_tools();
-        assert_eq!(tools.len(), 37);
+        assert_eq!(tools.len(), 41);
         for t in &tools {
             let name = t["name"].as_str().unwrap();
             assert_arrays_have_items(&t["inputSchema"], name);

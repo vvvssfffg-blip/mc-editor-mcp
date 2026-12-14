@@ -234,11 +234,12 @@ def editor_capture_screenshot(
     width: int | None = None,
     height: int | None = None,
     return_base64: bool = False,
+    focus_first: bool = False,
     port: int | None = None,
     work_id: str | None = None,
 ) -> str:
-    """Capture a PNG screenshot of the live MC_Editor 'viewport', 'main_window', or engine 'take_picture(width, height)'."""
-    params: dict[str, Any] = {"target": target, "return_base64": return_base64}
+    """Capture a PNG screenshot of the live MC_Editor 'viewport', 'main_window' (uses occlusion-free Qt grab), or engine 'take_picture(width, height)'. Optional focus_first brings MC_Editor to front before capture."""
+    params: dict[str, Any] = {"target": target, "return_base64": return_base64, "focus_first": focus_first}
     if output_path:
         params["output_path"] = output_path
     if width is not None:
@@ -246,6 +247,55 @@ def editor_capture_screenshot(
     if height is not None:
         params["height"] = height
     return _call_bridge("capture_screenshot", params, port=port, work_id=work_id)
+
+
+@mcp.tool()
+def editor_focus_window(port: int | None = None, work_id: str | None = None) -> str:
+    """Restore (if minimized) and bring the live MC_Editor main window to the foreground."""
+    return _call_bridge("focus_editor_window", {}, port=port, work_id=work_id, timeout=15.0)
+
+
+@mcp.tool()
+def editor_start_playtest(
+    mode: str = "debug_cpp",
+    enable: bool = True,
+    port: int | None = None,
+    work_id: str | None = None,
+) -> str:
+    """Launch MC_Editor live Playtest / Debug C++ Game session (mode: 'debug_cpp', 'start_game', 'offline', or 'game_mode')."""
+    return _call_bridge("start_playtest", {"mode": mode, "enable": enable}, port=port, work_id=work_id)
+
+
+@mcp.tool()
+def editor_audit_models(
+    project_path: str = "",
+    eps_plane: float = 0.035,
+    port: int | None = None,
+    work_id: str | None = None,
+) -> str:
+    """Audit all Bedrock .geo.json models and .entity.json links in the open project (or project_path) for coplanar Z-fighting flicker, duplicate silhouettes, Box-UV overlaps/OOB, non-integer sizes, ground clipping, and PNG size mismatches."""
+    params: dict[str, Any] = {"eps_plane": eps_plane}
+    if project_path:
+        params["project_path"] = project_path
+    return _call_bridge("audit_models", params, port=port, work_id=work_id, timeout=60.0)
+
+
+@mcp.tool()
+def editor_hot_reload_entities(
+    textures: list[str] | None = None,
+    geometries: list[str] | None = None,
+    reload_addon: bool = True,
+    reload_map: bool = False,
+    port: int | None = None,
+    work_id: str | None = None,
+) -> str:
+    """Hot-reload modified entity geometries, textures, and addon definitions inside live MC_Editor."""
+    params: dict[str, Any] = {"reload_addon": reload_addon, "reload_map": reload_map}
+    if textures is not None:
+        params["textures"] = textures
+    if geometries is not None:
+        params["geometries"] = geometries
+    return _call_bridge("hot_reload_entities", params, port=port, work_id=work_id, timeout=60.0)
 
 
 # =============================================================================
@@ -312,7 +362,7 @@ def editor_camera(
 
 
 @mcp.tool()
-def editor_run_command(command: str, use_engine_cmd: bool = True, port: int | None = None, work_id: str | None = None) -> str:
+def editor_run_command(command: str, use_engine_cmd: bool = False, port: int | None = None, work_id: str | None = None) -> str:
     """Run a Minecraft command inside the embedded MC_Editor game world (e.g. '/time set day', '/tp ...', '/fill ...')."""
     return _call_bridge(
         "run_editor_command",
@@ -326,9 +376,13 @@ def editor_run_command(command: str, use_engine_cmd: bool = True, port: int | No
 def editor_world_and_entities(
     action: str = "world_info",
     identifier: str = "",
+    identifiers: list[str] | None = None,
     x: float | None = None,
     y: float | None = None,
     z: float | None = None,
+    columns: int = 10,
+    spacing: float = 4.0,
+    fallback_summon: bool = True,
     entity_ids: list[str] | None = None,
     entity_id: str = "",
     ai_enabled: bool | None = None,
@@ -349,7 +403,7 @@ def editor_world_and_entities(
 ) -> str:
     """
     Query or manipulate entities, world info, game rules, and editor modes in the live editor.
-    action: 'world_info', 'create_entity', 'delete_entities', 'select_entity', 'set_game_rule', 'set_mode'.
+    action: 'world_info', 'create_entity', 'batch_summon', 'delete_entities', 'select_entity', 'set_game_rule', 'set_mode'.
     Note: ai_enabled invokes MC.ControlEntityAI(entity_id, enable) and ALWAYS requires entity_id
     (works with action='select_entity' or with action='set_mode' when entity_id is also provided).
     """
@@ -362,7 +416,24 @@ def editor_world_and_entities(
     if act == "create_entity":
         if not identifier or x is None or y is None or z is None:
             return _to_json({"ok": False, "error": "create_entity requires identifier, x, y, z"})
-        return _call_bridge("create_entity", {"identifier": identifier, "x": x, "y": y, "z": z}, port=port, work_id=work_id)
+        return _call_bridge(
+            "create_entity",
+            {"identifier": identifier, "x": x, "y": y, "z": z, "fallback_summon": fallback_summon},
+            port=port,
+            work_id=work_id,
+        )
+    if act == "batch_summon":
+        if not identifiers:
+            return _to_json({"ok": False, "error": "batch_summon requires identifiers array"})
+        if x is None or y is None or z is None:
+            return _to_json({"ok": False, "error": "batch_summon requires x, y, z"})
+        return _call_bridge(
+            "batch_summon_entities",
+            {"identifiers": identifiers, "x": x, "y": y, "z": z, "columns": columns, "spacing": spacing},
+            port=port,
+            work_id=work_id,
+            timeout=60.0,
+        )
     if act == "delete_entities":
         p = {"entity_ids": entity_ids} if entity_ids else {}
         return _call_bridge("delete_entities", p, port=port, work_id=work_id)
@@ -647,15 +718,23 @@ def editor_call_rpc(
 @mcp.tool()
 def editor_inspect_api(
     target: str = "controller:MC",
+    plugin: str = "",
     attr_path: str = "",
+    filter: str = "",
     include_private: bool = False,
     port: int | None = None,
     work_id: str | None = None,
 ) -> str:
-    """Read-only reflection on live MC_Editor objects: 'sunshine', 'module:<Name>', 'plugin:<Name>', 'controller:<Name>', or 'rpc:<Name>'."""
+    """Read-only reflection on live MC_Editor objects: 'sunshine', 'module:<Name>', 'plugin:<Name>', 'controller:<Name>', or 'rpc:<Name>' (supports optional 'filter' substring & 'plugin' alias)."""
     return _call_bridge(
         "inspect_editor",
-        {"target": target, "attr_path": attr_path, "include_private": include_private},
+        {
+            "target": target,
+            "plugin": plugin,
+            "attr_path": attr_path,
+            "filter": filter,
+            "include_private": include_private,
+        },
         port=port,
         work_id=work_id,
     )

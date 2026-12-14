@@ -23,8 +23,11 @@ function Find-MCEditorDir {
         }
     }
     foreach ($letter in [char[]]([int][char]'C'..[int][char]'Z')) {
+        if (-not (Test-Path -LiteralPath "${letter}:\")) {
+            continue
+        }
         $cand = "${letter}:\MCStudioDownload\MCX64Editor"
-        if (Test-Path (Join-Path $cand "MC_Editor.exe")) {
+        if (Test-Path -LiteralPath ([System.IO.Path]::Combine($cand, "MC_Editor.exe"))) {
             return $cand
         }
     }

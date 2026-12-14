@@ -116,13 +116,58 @@ pub fn list_tools() -> Vec<Value> {
         ),
         tool_def(
             "editor_capture_screenshot",
-            "Capture a PNG screenshot of the live MC_Editor 'viewport', 'main_window', or engine 'take_picture(width, height)'.",
+            "Capture a PNG screenshot of the live MC_Editor 'viewport', 'main_window' (uses occlusion-free Qt grab), or engine 'take_picture(width, height)'. Optional focus_first brings MC_Editor to front before capture.",
             json!({
                 "target": {"type": "string", "default": "viewport"},
                 "output_path": {"type": "string", "default": ""},
                 "width": {"type": "integer"},
                 "height": {"type": "integer"},
                 "return_base64": {"type": "boolean", "default": false},
+                "focus_first": {"type": "boolean", "default": false},
+                "port": {"type": "integer"},
+                "work_id": {"type": "string"}
+            }),
+            &[],
+        ),
+        tool_def(
+            "editor_focus_window",
+            "Restore (if minimized) and bring the live MC_Editor main window to the foreground.",
+            json!({
+                "port": {"type": "integer"},
+                "work_id": {"type": "string"}
+            }),
+            &[],
+        ),
+        tool_def(
+            "editor_start_playtest",
+            "Launch MC_Editor live Playtest / Debug C++ Game session (mode: 'debug_cpp', 'start_game', 'offline', or 'game_mode').",
+            json!({
+                "mode": {"type": "string", "default": "debug_cpp"},
+                "enable": {"type": "boolean", "default": true},
+                "port": {"type": "integer"},
+                "work_id": {"type": "string"}
+            }),
+            &[],
+        ),
+        tool_def(
+            "editor_audit_models",
+            "Audit all Bedrock .geo.json models and .entity.json links in the open project (or project_path) for coplanar Z-fighting flicker, duplicate silhouettes, Box-UV overlaps/OOB, non-integer sizes, ground clipping, and PNG size mismatches.",
+            json!({
+                "project_path": {"type": "string", "default": ""},
+                "eps_plane": {"type": "number", "default": 0.035},
+                "port": {"type": "integer"},
+                "work_id": {"type": "string"}
+            }),
+            &[],
+        ),
+        tool_def(
+            "editor_hot_reload_entities",
+            "Hot-reload modified entity geometries, textures, and addon definitions inside live MC_Editor.",
+            json!({
+                "textures": {"type": "array", "items": {"type": "string"}},
+                "geometries": {"type": "array", "items": {"type": "string"}},
+                "reload_addon": {"type": "boolean", "default": true},
+                "reload_map": {"type": "boolean", "default": false},
                 "port": {"type": "integer"},
                 "work_id": {"type": "string"}
             }),
@@ -153,7 +198,7 @@ pub fn list_tools() -> Vec<Value> {
             "Run a Minecraft command inside the embedded MC_Editor game world (e.g. '/time set day', '/tp ...', '/fill ...').",
             json!({
                 "command": {"type": "string"},
-                "use_engine_cmd": {"type": "boolean", "default": true},
+                "use_engine_cmd": {"type": "boolean", "default": false},
                 "port": {"type": "integer"},
                 "work_id": {"type": "string"}
             }),
@@ -161,13 +206,17 @@ pub fn list_tools() -> Vec<Value> {
         ),
         tool_def(
             "editor_world_and_entities",
-            "Query or manipulate entities, world info, game rules, and editor modes in the live editor. action: 'world_info', 'create_entity', 'delete_entities', 'select_entity', 'set_game_rule', 'set_mode'. Note: ai_enabled calls MC.ControlEntityAI(entity_id, enable) and ALWAYS requires entity_id.",
+            "Query or manipulate entities, world info, game rules, and editor modes in the live editor. action: 'world_info', 'create_entity', 'batch_summon', 'delete_entities', 'select_entity', 'set_game_rule', 'set_mode'. Note: ai_enabled calls MC.ControlEntityAI(entity_id, enable) and ALWAYS requires entity_id.",
             json!({
                 "action": {"type": "string", "default": "world_info"},
                 "identifier": {"type": "string", "default": ""},
+                "identifiers": {"type": "array", "items": {"type": "string"}},
                 "x": {"type": "number"},
                 "y": {"type": "number"},
                 "z": {"type": "number"},
+                "columns": {"type": "integer", "default": 10},
+                "spacing": {"type": "number", "default": 4.0},
+                "fallback_summon": {"type": "boolean", "default": true},
                 "entity_ids": {"type": "array", "items": {"type": "string"}},
                 "entity_id": {"type": "string", "default": ""},
                 "ai_enabled": {"type": "boolean"},
@@ -278,10 +327,12 @@ pub fn list_tools() -> Vec<Value> {
         ),
         tool_def(
             "editor_inspect_api",
-            "Read-only reflection on live MC_Editor objects: 'sunshine', 'module:<Name>', 'plugin:<Name>', 'controller:<Name>', or 'rpc:<Name>' (includes callable signature & doc).",
+            "Read-only reflection on live MC_Editor objects: 'sunshine', 'module:<Name>', 'plugin:<Name>', 'controller:<Name>', or 'rpc:<Name>' (supports optional 'filter' substring & 'plugin' alias).",
             json!({
                 "target": {"type": "string", "default": "controller:MC"},
+                "plugin": {"type": "string", "default": ""},
                 "attr_path": {"type": "string", "default": ""},
+                "filter": {"type": "string", "default": ""},
                 "include_private": {"type": "boolean", "default": false},
                 "port": {"type": "integer"},
                 "work_id": {"type": "string"}
@@ -847,9 +898,11 @@ pub fn dispatch_tool_val(bridge: &EditorBridgeClient, name: &str, args: &Value) 
         "editor_capture_screenshot" => {
             let target = arg_str(args, "target").unwrap_or("viewport");
             let return_b64 = arg_bool(args, "return_base64", false);
+            let focus_first = arg_bool(args, "focus_first", false);
             let mut p = Map::new();
             p.insert("target".into(), Value::String(target.into()));
             p.insert("return_base64".into(), Value::Bool(return_b64));
+            p.insert("focus_first".into(), Value::Bool(focus_first));
             if let Some(op) = arg_str(args, "output_path").filter(|s| !s.is_empty()) {
                 p.insert("output_path".into(), Value::String(op.into()));
             }
@@ -860,6 +913,48 @@ pub fn dispatch_tool_val(bridge: &EditorBridgeClient, name: &str, args: &Value) 
                 p.insert("height".into(), Value::from(h));
             }
             call_bridge_json(bridge, "capture_screenshot", Value::Object(p), port, wid, 30.0, "http")
+        }
+
+        "editor_focus_window" => {
+            call_bridge_json(bridge, "focus_editor_window", json!({}), port, wid, 15.0, "http")
+        }
+
+        "editor_start_playtest" => {
+            let mode = arg_str(args, "mode").unwrap_or("debug_cpp");
+            let enable = arg_bool(args, "enable", true);
+            call_bridge_json(
+                bridge,
+                "start_playtest",
+                json!({"mode": mode, "enable": enable}),
+                port,
+                wid,
+                30.0,
+                "http",
+            )
+        }
+
+        "editor_audit_models" => {
+            let mut p = Map::new();
+            if let Some(pp) = arg_str(args, "project_path").filter(|s| !s.is_empty()) {
+                p.insert("project_path".into(), Value::String(pp.into()));
+            }
+            if let Some(eps) = arg_opt_f64(args, "eps_plane") {
+                p.insert("eps_plane".into(), json!(eps));
+            }
+            call_bridge_json(bridge, "audit_models", Value::Object(p), port, wid, 60.0, "http")
+        }
+
+        "editor_hot_reload_entities" => {
+            let mut p = Map::new();
+            if let Some(arr) = args.get("textures").filter(|v| v.is_array()) {
+                p.insert("textures".into(), arr.clone());
+            }
+            if let Some(arr) = args.get("geometries").filter(|v| v.is_array()) {
+                p.insert("geometries".into(), arr.clone());
+            }
+            p.insert("reload_addon".into(), Value::Bool(arg_bool(args, "reload_addon", true)));
+            p.insert("reload_map".into(), Value::Bool(arg_bool(args, "reload_map", false)));
+            call_bridge_json(bridge, "hot_reload_entities", Value::Object(p), port, wid, 60.0, "http")
         }
 
         "editor_camera" => {
@@ -945,7 +1040,7 @@ pub fn dispatch_tool_val(bridge: &EditorBridgeClient, name: &str, args: &Value) 
             let Some(cmd) = arg_str(args, "command") else {
                 return err_json("command is required");
             };
-            let use_eng = arg_bool(args, "use_engine_cmd", true);
+            let use_eng = arg_bool(args, "use_engine_cmd", false);
             call_bridge_json(
                 bridge,
                 "run_editor_command",
@@ -977,13 +1072,39 @@ pub fn dispatch_tool_val(bridge: &EditorBridgeClient, name: &str, args: &Value) 
                     if ident.is_empty() || x.is_none() || y.is_none() || z.is_none() {
                         return err_json("create_entity requires identifier, x, y, z");
                     }
+                    let fallback = arg_bool(args, "fallback_summon", true);
                     call_bridge_json(
                         bridge,
                         "create_entity",
-                        json!({"identifier": ident, "x": x.unwrap(), "y": y.unwrap(), "z": z.unwrap()}),
+                        json!({"identifier": ident, "x": x.unwrap(), "y": y.unwrap(), "z": z.unwrap(), "fallback_summon": fallback}),
                         port,
                         wid,
                         30.0,
+                        "http",
+                    )
+                }
+                "batch_summon" => {
+                    let Some(idents) = args.get("identifiers").filter(|v| v.is_array()) else {
+                        return err_json("batch_summon requires identifiers array");
+                    };
+                    let (x, y, z) = (arg_opt_f64(args, "x"), arg_opt_f64(args, "y"), arg_opt_f64(args, "z"));
+                    if x.is_none() || y.is_none() || z.is_none() {
+                        return err_json("batch_summon requires x, y, z");
+                    }
+                    call_bridge_json(
+                        bridge,
+                        "batch_summon_entities",
+                        json!({
+                            "identifiers": idents,
+                            "x": x.unwrap(),
+                            "y": y.unwrap(),
+                            "z": z.unwrap(),
+                            "columns": arg_opt_i64(args, "columns").unwrap_or(10),
+                            "spacing": arg_opt_f64(args, "spacing").unwrap_or(4.0),
+                        }),
+                        port,
+                        wid,
+                        60.0,
                         "http",
                     )
                 }
@@ -1234,7 +1355,9 @@ pub fn dispatch_tool_val(bridge: &EditorBridgeClient, name: &str, args: &Value) 
                 "inspect_editor",
                 json!({
                     "target": arg_str(args, "target").unwrap_or("controller:MC"),
+                    "plugin": arg_str(args, "plugin").unwrap_or(""),
                     "attr_path": arg_str(args, "attr_path").unwrap_or(""),
+                    "filter": arg_str(args, "filter").unwrap_or(""),
                     "include_private": arg_bool(args, "include_private", false),
                 }),
                 port,

@@ -65,7 +65,7 @@ MC_MCP_Bridge（官方 ExtPlugin 扩展插件，因 MC_Editor.exe 内嵌 CPython
 
 | 场景 | Python 3.12 | Rust 原生单文件 | 提升 |
 |---|---:|---:|---:|
-| 冷启动 + MCP 握手 + `tools/list`（37 工具） | `1199 ms` | **`12.2 ms`** | **~98x** |
+| 冷启动 + MCP 握手 + `tools/list`（41 工具） | `1199 ms` | **`12.2 ms`** | **~98x** |
 | `editor_status`（进程枚举 + 插件/桥接状态） | `714 ms` | **`8.0 ms`** | **~89x** |
 | `studio_search_project(scope="vanilla")` | `631 ms` | **`161.9 ms`** | **~3.9x** |
 
@@ -122,7 +122,7 @@ cargo build --release
 
 ---
 
-## 三、核心工具一览（37 个 MCP 工具 + 3 个 MCP Resources）
+## 三、核心工具一览（41 个 MCP 工具 + 3 个 MCP Resources）
 
 ### A. 实时编辑器控制（需打开 `MC_Editor.exe`）
 | 工具 | 功能 |
@@ -134,16 +134,20 @@ cargo build --release
 | `editor_save_project` | 保存当前编辑器工程/地图（可选同步保存 Uluru 界面工程） |
 | `editor_reload_resources` | 热重载编辑器内嵌游戏资源（`addon` / `map` / `parts` / `models`） |
 | `editor_undo_redo` | 查看或执行撤销/重做（`qt` / `preset` / `genesis` / `auto`） |
-| `editor_capture_screenshot` | 截取 3D 视口或主窗口 PNG 截图（支持 DX11 抓屏与返回路径/Base64） |
+| `editor_capture_screenshot` | 截取 3D 视口或主窗口 PNG 截图（主窗口支持防遮挡 Qt grab，支持 `focus_first`、DX11 抓屏与返回路径/Base64） |
+| `editor_focus_window` | 强力前置并激活网易编辑器主窗口（最小化时自动还原） |
+| `editor_start_playtest` | 一键启动编辑器实机试玩 / Debug C++ Game 会话（`debug_cpp` / `start_game` / `offline` / `game_mode`） |
+| `editor_audit_models` | 离线/联机审计工程内全部 `.geo.json` 模型与 `.entity.json` 引用（3D 共面 Z-fighting 闪烁、骨架去重指纹、Box-UV 重叠越界、穿地与贴图尺寸校验） |
+| `editor_hot_reload_entities` | 热重载修改后的实体几何、贴图与 Addon 定义（可选重载地图） |
 | `editor_camera` | 移动镜头到坐标或实体、切换维度、调整 FOV/飞行速度/视角 |
-| `editor_run_command` | 在编辑器内嵌游戏世界中执行任意 Minecraft 指令（`EngineRunCmd` / `RunCommand`） |
-| `editor_world_and_entities` | 查询世界与方块信息、生成/删除/选中实体、控制 AI、切换编辑模式、修改游戏规则 |
+| `editor_run_command` | 在编辑器内嵌游戏世界中执行任意 Minecraft 指令（斜杠指令自动路由 `RunCommand`，支持 `EngineRunCmd`） |
+| `editor_world_and_entities` | 查询世界与方块信息、生成/批量网格召唤（`batch_summon`）/删除/选中实体、控制 AI、切换编辑模式、修改游戏规则 |
 | `editor_genesis_terrain` | 操控地图编辑器（选区、填充、替换、复制/粘贴、偏移、堆叠、统计方块、工具设置、撤销/重做） |
 | `editor_ui_control` | 操控界面编辑器 Uluru（读取实时控件树、新建/切换/删除画布、选中控件、刷新 JSON/层级、预览分辨率） |
 | `editor_preset_control` | 操控预设编辑器（列出预设、加载、复制、删除、修改属性、保存实例、撤销/重做） |
 | `editor_spark_vfx` | 操控特效/模型编辑器 Spark（刷新模型/贴图/骨骼/特效、调试镜头、预览武器） |
 | `editor_call_rpc` | 通用 SunshineSDK RPC 调用（支持 HTTP 与 WebSocket，直调任意子编辑器 RPC 接口） |
-| `editor_inspect_api` | 只读反射检查运行中编辑器的 Plugin / Controller / RPC 对象方法与签名 |
+| `editor_inspect_api` | 只读反射检查运行中编辑器的 Plugin / Controller / RPC 对象方法与签名（支持 `plugin` 别名与 `filter` 关键字过滤） |
 | `editor_batch_execute` | 原子批处理多个编辑器动作，自动套用单次 `SUndoStack` 撤销宏 |
 | `editor_execute_python` | 在编辑器主线程执行 Python 3.6（**默认关闭**，需设置 `MC_EDITOR_MCP_ALLOW_PYTHON=1`） |
 
@@ -192,7 +196,7 @@ cargo build --release
 Set-Location .\rust
 cargo test
 
-# 2. Python 桥接 + Rust 二进制端到端联调测试（含 37 工具参数一致性 + HTTP/WS 协议）
+# 2. Python 桥接 + Rust 二进制端到端联调测试（含 41 工具参数一致性 + HTTP/WS 协议）
 Set-Location ..
 .\.venv\Scripts\python.exe -m pytest -v
 

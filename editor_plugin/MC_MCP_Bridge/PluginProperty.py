@@ -20,7 +20,7 @@ def getPluginProperty():
     prop = ExtPluginProperty(
         name="MC_MCP_Bridge",
         contact="local",
-        version="0.1.0",
+        version="0.2.1",
         details="Local HTTP/WebSocket bridge for mc-editor-mcp",
         requirePlugins=["Atmosphere", "MC"],
         auto=True,

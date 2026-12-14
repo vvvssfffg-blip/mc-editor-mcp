@@ -73,7 +73,7 @@ from mc_editor_mcp.workspace import (
 # =============================================================================
 def test_editor_plugin_python36_compatibility_and_zipimport(tmp_path: Path):
     py_files = sorted(PLUGIN_DIR.glob("*.py"))
-    assert len(py_files) == 8
+    assert len(py_files) == 9
 
     forbidden_imports = {"secrets", "dataclasses", "zoneinfo", "tomllib", "graphlib"}
     for f in py_files:
@@ -198,6 +198,10 @@ class _StrictMCProxy:
 
     def EngineRunCmd(self, cmd):
         self.calls.append(("EngineRunCmd", (cmd,)))
+        return self.svc.make_cb({"cmd_ok": cmd})
+
+    def RunCommand(self, cmd):
+        self.calls.append(("RunCommand", (cmd,)))
         return self.svc.make_cb({"cmd_ok": cmd})
 
     def FlyToPosition(self, pos, distance):
@@ -535,9 +539,13 @@ def test_async_callback_resolution_and_verified_rpc_signatures(running_bridge):
     client: EditorBridgeClient = running_bridge["client"]
     acc: _FakeAccessor = running_bridge["accessor"]
 
-    # Bug #2: async Callback returns real value (not "<...Callback object>") over both HTTP & WS
+    # Bug #2 + v0.2.1: async Callback returns real value over WS; slash commands route to RunCommand
     cmd_res = client.call("run_editor_command", {"command": "/time set day"}, transport="ws")
+    assert cmd_res["method"] == "RunCommand"
     assert cmd_res["result"] == {"cmd_ok": "/time set day"}
+    eng_res = client.call("run_editor_command", {"command": "engine_stat", "use_engine_cmd": True})
+    assert eng_res["method"] == "EngineRunCmd"
+    assert eng_res["result"] == {"cmd_ok": "engine_stat"}
 
     # Bug #5: get_world_info auto-resolves GetLevelId() and passes level_id to GetWorldInfo(level_id)
     wi = client.call("get_world_info")
@@ -1743,14 +1751,65 @@ def test_field_report_12_issues_fixes(monkeypatch, running_bridge, tmp_path: Pat
     )
     assert fill_res["args"] == [[{"id": "minecraft:quartz_block", "auxid": 0, "percent": 100, "weight": 100}]]
 
-    # #6: reload_editor_resources(target='addon') includes target='map' hint; create_entity null gives diagnostic warning
+    # #6 + v0.2.1: reload_editor_resources(target='addon') includes target='map' hint;
+    # create_entity null warns when fallback_summon=False, and falls back to /summon by default
     rel_res = client.call("reload_editor_resources", {"target": "addon"})
     assert "ReloadMap" in rel_res.get("note", "")
     acc._fake_modules["MC"].CurrentEditor = "Map"
-    ent_res = client.call("create_entity", {"identifier": "czjc:zombie_01", "x": 1, "y": 64, "z": 2})
-    assert ent_res["result"] is None
-    assert "warning" in ent_res and "Map" in ent_res["warning"]
+    ent_res_no_fb = client.call(
+        "create_entity", {"identifier": "czjc:zombie_01", "x": 1, "y": 64, "z": 2, "fallback_summon": False}
+    )
+    assert ent_res_no_fb["result"] is None
+    assert "warning" in ent_res_no_fb and "Map" in ent_res_no_fb["warning"]
+    ent_res_fb = client.call("create_entity", {"identifier": "czjc:zombie_01", "x": 1, "y": 64, "z": 2})
+    assert ent_res_fb["via"] == "fallback_RunCommand_summon"
+    assert ent_res_fb["summon_command"] == "/summon czjc:zombie_01 1.00 64.00 2.00"
     acc._fake_modules["MC"].CurrentEditor = "Addon"
+
+    # v0.2.1: batch_summon_entities, inspect_editor(plugin, filter), and audit_models
+    bs = client.call(
+        "batch_summon_entities",
+        {"identifiers": ["demo:mob_a", "demo:mob_b"], "x": 0, "y": 64, "z": 0, "columns": 2, "spacing": 4.0},
+    )
+    assert bs["ok"] is True and bs["count"] == 2
+    assert bs["spawned"][1]["pos"] == [4.0, 64.0, 0.0]
+
+    filt_info = client.call("inspect_editor", {"plugin": "rpc:MC", "filter": "FlyTo"})
+    filt_methods = {m["name"] for m in filt_info.get("methods", [])}
+    assert "FlyToPosition" in filt_methods
+    assert "GetLevelId" not in filt_methods
+
+    # audit_models detects coplanar Z-fighting cubes in a synthetic project
+    audit_proj = tmp_path / "proj_model_audit"
+    geo_dir = audit_proj / "resource_pack_audit" / "models" / "entity"
+    geo_dir.mkdir(parents=True)
+    _write_manifest(audit_proj / "resource_pack_audit", "resources", "77777777-7777-4777-8777-777777777770")
+    (geo_dir / "zfight.geo.json").write_text(
+        json.dumps(
+            {
+                "format_version": "1.12.0",
+                "minecraft:geometry": [
+                    {
+                        "description": {"identifier": "geometry.demo_zfight", "texture_width": 64, "texture_height": 64},
+                        "bones": [
+                            {
+                                "name": "body",
+                                "pivot": [0, 0, 0],
+                                "cubes": [
+                                    {"origin": [-4, 0, -4], "size": [8, 8, 8], "uv": [0, 0]},
+                                    {"origin": [-4, 0, -4], "size": [8, 8, 8], "uv": [0, 16]},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    ma = client.call("audit_models", {"project_path": str(audit_proj)})
+    assert ma["ok"] is False
+    assert ma["summary"]["coplanar_z_fighting_pairs"] >= 1
 
     # #7: validator allows standard @Mod.Binding modMain.py (both top-level & scoped) and blocks wrong-hook imports;
     # analyzer finds RegisterSystem in decoupled helper modules too!
@@ -1950,9 +2009,13 @@ def test_mcp_stdio_server_e2e():
 
         send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tools = recv()["result"]["tools"]
-        assert len(tools) == 37
+        assert len(tools) == 41
         tool_names = {t["name"] for t in tools}
         for expected_tool in (
+            "editor_focus_window",
+            "editor_start_playtest",
+            "editor_audit_models",
+            "editor_hot_reload_entities",
             "studio_patch_pack_file",
             "studio_analyze_project",
             "studio_search_project",
@@ -2054,10 +2117,10 @@ def test_rust_mcp_binary_stdio_and_bridge_e2e(running_bridge):
         assert init_resp["id"] == 1 and "result" in init_resp
         send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
 
-        # 2. 100% Tool, Parameter & Strict Schema Parity (37 tools)
+        # 2. 100% Tool, Parameter & Strict Schema Parity (41 tools)
         send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tools = recv()["result"]["tools"]
-        assert len(tools) == 37
+        assert len(tools) == 41
         rust_tool_map = {t["name"]: t for t in tools}
         py_tool_map = {t.name: t for t in mcp_server_mod.mcp._tool_manager.list_tools()}
         assert set(rust_tool_map) == set(py_tool_map), f"Tool drift! diff={set(rust_tool_map) ^ set(py_tool_map)}"
