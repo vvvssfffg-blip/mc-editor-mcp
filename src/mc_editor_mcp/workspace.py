@@ -689,13 +689,6 @@ def create_ui_screen_json(
     screen_def: dict[str, Any] = {
         "namespace": ns,
         "main": main_def,
-        "root_panel": {
-            "type": "panel",
-            "size": ["100%", "100%"],
-            "anchor_from": "center",
-            "anchor_to": "center",
-            "controls": root_controls_mount,
-        },
     }
 
     if controls:
@@ -721,7 +714,7 @@ def create_ui_screen_json(
                     _collect_refs(item)
 
         for k, v in controls.items():
-            screen_def[k] = v
+            screen_def[k] = dict(v) if isinstance(v, dict) else v
             if "@" in k:
                 parent_ref = k.split("@", 1)[1]
                 if "." not in parent_ref:
@@ -746,6 +739,22 @@ def create_ui_screen_json(
             if has_unbound_var:
                 continue
             root_controls_mount.append({f"{ctrl_key}@{ns}.{ctrl_key}": {}})
+
+    if isinstance(screen_def.get("root_panel"), dict):
+        if root_controls_mount:
+            existing_ctrls = screen_def["root_panel"].get("controls")
+            if isinstance(existing_ctrls, list):
+                screen_def["root_panel"]["controls"] = list(existing_ctrls) + root_controls_mount
+            elif existing_ctrls is None:
+                screen_def["root_panel"]["controls"] = root_controls_mount
+    else:
+        screen_def["root_panel"] = {
+            "type": "panel",
+            "size": ["100%", "100%"],
+            "anchor_from": "center",
+            "anchor_to": "center",
+            "controls": root_controls_mount,
+        }
 
     # Safely parse existing _ui_defs.json BEFORE writing new screen
     ui_defs_path = ui_dir / "_ui_defs.json"
@@ -998,7 +1007,7 @@ def package_upload_zip(
 
     # Ensure unique, NetEase-compliant top-level archive roots (prevents behavior_packs/main vs resource_packs/main collision)
     used_roots: set[str] = set()
-    resolved_roots: list[tuple[str, Path]] = []
+    resolved_roots: list[tuple[str, str, Path]] = []
     for kind, pack_dir in tagged_packs:
         prefix = "behavior_pack_" if kind == "behavior" else "resource_pack_"
         low_name = pack_dir.name.lower()
@@ -1014,12 +1023,53 @@ def package_upload_zip(
             candidate = f"{base_root}_{suffix_idx}"
             suffix_idx += 1
         used_roots.add(candidate.lower())
-        resolved_roots.append((candidate, pack_dir))
+        resolved_roots.append((kind, candidate, pack_dir))
 
+    # NetEase Portal Error Code 24 (ResourcePackUnvalid) pre-flight structure checks
+    structure_warnings: list[str] = []
+    for kind, pack_root_name, pack_dir in resolved_roots:
+        if kind == "behavior":
+            if not (pack_dir / "entities").is_dir():
+                structure_warnings.append(
+                    f"NETEASE-ERR24: Behavior pack '{pack_root_name}' lacks an 'entities/' folder "
+                    "(NetEase Portal audit Error Code 24 requires 'entities/' in behavior_pack even for script/item-only mods; "
+                    "add a non-spawnable placeholder entity JSON)."
+                )
+        elif kind == "resource":
+            if not any((pack_dir / sub).is_dir() for sub in ("textures", "shader", "shaders")):
+                structure_warnings.append(
+                    f"NETEASE-ERR24: Resource pack '{pack_root_name}' lacks a 'textures/' or 'shader/' folder "
+                    "(NetEase Portal audit Error Code 24)."
+                )
+
+    def _add_zip_dir(zf_obj: zipfile.ZipFile, arc_dir: str) -> None:
+        if not arc_dir.endswith("/"):
+            arc_dir += "/"
+        zi = zipfile.ZipInfo(arc_dir)
+        zi.compress_type = zipfile.ZIP_STORED
+        zi.external_attr = (0o40755 << 16) | 0x10
+        zf_obj.writestr(zi, b"")
+
+    included_dirs: list[str] = []
     included_files: list[str] = []
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for pack_root_name, pack_dir in resolved_roots:
-            for f in sorted(pack_dir.rglob("*")):
+        for _kind, pack_root_name, pack_dir in resolved_roots:
+            root_dir_arc = f"{pack_root_name}/"
+            _add_zip_dir(zf, root_dir_arc)
+            included_dirs.append(root_dir_arc)
+
+            all_entries = sorted(pack_dir.rglob("*"))
+            for d in all_entries:
+                if not d.is_dir():
+                    continue
+                rel_parts = d.relative_to(pack_dir).parts
+                if not rel_parts or any(part.lower() in EXCLUDED_PACK_DIRS for part in rel_parts):
+                    continue
+                dir_arc = f"{pack_root_name}/{'/'.join(rel_parts)}/"
+                _add_zip_dir(zf, dir_arc)
+                included_dirs.append(dir_arc)
+
+            for f in all_entries:
                 if not f.is_file():
                     continue
                 rel_parts = f.relative_to(pack_dir).parts
@@ -1042,10 +1092,12 @@ def package_upload_zip(
         "ok": True,
         "zip_path": str(zip_path),
         "version": ver,
-        "pack_roots": [root_name for root_name, _ in resolved_roots],
+        "pack_roots": [root_name for _, root_name, _ in resolved_roots],
+        "dir_count": len(included_dirs),
         "file_count": len(included_files),
         "size_bytes": zip_path.stat().st_size,
         "testzip_passed": True,
+        "structure_warnings": structure_warnings,
         "remaining_old_zips": [str(p) for p in existing_old if p.exists()],
         "removed_old_zips": removed_old,
     }

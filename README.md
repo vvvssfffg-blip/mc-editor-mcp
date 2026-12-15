@@ -137,7 +137,7 @@ cargo build --release
 | `editor_capture_screenshot` | 截取 3D 视口或主窗口 PNG 截图（主窗口支持防遮挡 Qt grab，支持 `focus_first`、DX11 抓屏与返回路径/Base64） |
 | `editor_focus_window` | 强力前置并激活网易编辑器主窗口（最小化时自动还原） |
 | `editor_start_playtest` | 一键启动编辑器实机试玩 / Debug C++ Game 会话（`debug_cpp` / `start_game` / `offline` / `game_mode`） |
-| `editor_audit_models` | 离线/联机审计工程内全部 `.geo.json` 模型与 `.entity.json` 引用（3D 共面 Z-fighting 闪烁、骨架去重指纹、Box-UV 重叠越界、穿地与贴图尺寸校验） |
+| `editor_audit_models` | 离线/联机审计工程内全部 `.geo.json`、`.entity.json` 与 `attachables/*.json`（同向共面 Z-fighting、骨架去重指纹、Box-UV/Per-Face UV/`poly_mesh`、穿地与贴图尺寸校验） |
 | `editor_hot_reload_entities` | 热重载修改后的实体几何、贴图与 Addon 定义（可选重载地图） |
 | `editor_camera` | 移动镜头到坐标或实体、切换维度、调整 FOV/飞行速度/视角 |
 | `editor_run_command` | 在编辑器内嵌游戏世界中执行任意 Minecraft 指令（斜杠指令自动路由 `RunCommand`，支持 `EngineRunCmd`） |
@@ -156,13 +156,13 @@ cargo build --release
 |---|---|
 | `studio_list_projects` | 自动扫描本地 MCStudio AddOn / Map 作品列表 |
 | `studio_get_project` | 查看作品目录结构、Manifest 版本、资产统计与世界包绑定 |
-| `studio_launch_editor` | 启动本地 `MC_Editor.exe` 打开指定作品 |
+| `studio_launch_editor` | 启动本地 `MC_Editor.exe` 打开指定作品（防多开检测，支持 `replace_existing=true` 保存并切换作品） |
 | `studio_list_pack_files` | 列出行为包/资源包文件（自动过滤缓存垃圾） |
 | `studio_read_pack_file` / `studio_write_pack_file` | 安全读写包内文件（路径穿越拦截、Junction 保护、写入前自动校验 Py2.7/JSON/粒子纯 ASCII/`.lang`） |
 | `studio_create_ui_screen` | 按 ModSDK 规范创建 `ui/<name>.json` 并自动注册到 `_ui_defs.json` |
-| `studio_validate_project` | 全量网易提审与 ModSDK 规范体检（Py2.7、456 项白名单、跨端导入、纯 ASCII 粒子、`.lang`、版本同步、Molang、跨维度与联机提示） |
+| `studio_validate_project` | 全量网易提审与 ModSDK 规范体检（Py2.7、456 项白名单、跨端导入、纯 ASCII 粒子、`.lang`、版本同步、错误码 24 目录结构预检、Molang、跨维度与联机提示） |
 | `studio_bump_version` | 严格递增双子包 `manifest.json`（含 `header`、`modules` 与内部 `dependencies`）并同步工作区与运行态 `world_*_packs.json` |
-| `studio_package_upload_zip` | 生成标准 `_上传用_vX.Y.Z.zip` 并执行完整回读校验 |
+| `studio_package_upload_zip` | 生成标准 `_上传用_vX.Y.Z.zip`（含显式目录条目防错误码 24、结构预检告警与完整回读校验） |
 | `studio_checkpoint` | 服务端持久化检查点：`create` / `list` / `diff`（含 unified diff）/ `restore`（默认 `dry_run=True`） |
 | `studio_read_logs` | 读取最新日志：`sunshine`、`sunshine_game`、`editor_engine`、`mcstudio`、`modpc_error`、`edit_log` |
 | `studio_patch_pack_file` | 局部精准补丁编辑（保留 CRLF、非重叠并行替换、`dry_run` Diff 预检 + 写前 ModSDK 校验） |

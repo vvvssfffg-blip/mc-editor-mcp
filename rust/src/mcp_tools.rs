@@ -381,9 +381,10 @@ pub fn list_tools() -> Vec<Value> {
         ),
         tool_def(
             "studio_launch_editor",
-            "Launch the local NetEase MC_Editor.exe pointing at the specified MCStudio project.",
+            "Launch the local NetEase MC_Editor.exe pointing at the specified MCStudio project. Detects single-instance conflicts; set replace_existing=true to save and replace an already-open editor.",
             json!({
-                "project": {"type": "string"}
+                "project": {"type": "string"},
+                "replace_existing": {"type": "boolean", "default": false}
             }),
             &["project"],
         ),
@@ -1437,7 +1438,10 @@ pub fn dispatch_tool_val(bridge: &EditorBridgeClient, name: &str, args: &Value) 
             let Some(proj) = arg_str(args, "project") else {
                 return err_json("project is required");
             };
-            match resolve_project(proj, None).and_then(|d| launch_editor_for_project(&d, None)) {
+            let replace_existing = arg_bool(args, "replace_existing", false);
+            match resolve_project(proj, None)
+                .and_then(|d| launch_editor_for_project(&d, None, replace_existing))
+            {
                 Ok(v) => v,
                 Err(e) => err_json(e),
             }

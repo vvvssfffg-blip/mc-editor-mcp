@@ -1107,16 +1107,27 @@ pub fn create_ui_screen_json(
         }
     }
 
-    screen_def.insert(
-        "root_panel".into(),
-        json!({
-            "type": "panel",
-            "size": ["100%", "100%"],
-            "anchor_from": "center",
-            "anchor_to": "center",
-            "controls": root_controls_mount,
-        }),
-    );
+    if let Some(existing_rp) = screen_def.get_mut("root_panel").and_then(|v| v.as_object_mut()) {
+        if !root_controls_mount.is_empty() {
+            let arr = existing_rp
+                .entry("controls")
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Some(list) = arr.as_array_mut() {
+                list.extend(root_controls_mount);
+            }
+        }
+    } else {
+        screen_def.insert(
+            "root_panel".into(),
+            json!({
+                "type": "panel",
+                "size": ["100%", "100%"],
+                "anchor_from": "center",
+                "anchor_to": "center",
+                "controls": root_controls_mount,
+            }),
+        );
+    }
 
     // Safely parse existing _ui_defs.json BEFORE writing
     let ui_defs_path = ui_dir.join("_ui_defs.json");
@@ -1483,7 +1494,7 @@ pub fn package_upload_zip(
 
     // Unique NetEase-compliant top-level roots
     let mut used_roots: HashSet<String> = HashSet::new();
-    let mut resolved_roots: Vec<(String, PathBuf)> = Vec::new();
+    let mut resolved_roots: Vec<(String, String, PathBuf)> = Vec::new();
     for (kind, pack_dir) in tagged_packs {
         let dir_name = pack_dir
             .file_name()
@@ -1509,18 +1520,48 @@ pub fn package_upload_zip(
             idx += 1;
         }
         used_roots.insert(candidate.to_lowercase());
-        resolved_roots.push((candidate, pack_dir));
+        resolved_roots.push((kind.to_string(), candidate, pack_dir));
     }
 
+    // NetEase Portal Error Code 24 (ResourcePackUnvalid) pre-flight structure checks
+    let mut structure_warnings: Vec<String> = Vec::new();
+    for (kind, root_name, pack_dir) in &resolved_roots {
+        if kind == "behavior" {
+            if !pack_dir.join("entities").is_dir() {
+                structure_warnings.push(format!(
+                    "NETEASE-ERR24: Behavior pack '{root_name}' lacks an 'entities/' folder (NetEase Portal audit Error Code 24 requires 'entities/' in behavior_pack even for script/item-only mods; add a non-spawnable placeholder entity JSON)."
+                ));
+            }
+        } else if kind == "resource" {
+            let has_tex_or_shader = pack_dir.join("textures").is_dir()
+                || pack_dir.join("shader").is_dir()
+                || pack_dir.join("shaders").is_dir();
+            if !has_tex_or_shader {
+                structure_warnings.push(format!(
+                    "NETEASE-ERR24: Resource pack '{root_name}' lacks a 'textures/' or 'shader/' folder (NetEase Portal audit Error Code 24)."
+                ));
+            }
+        }
+    }
+
+    let mut included_dirs: Vec<String> = Vec::new();
     let mut included_files: Vec<String> = Vec::new();
     {
         let file = File::create(&zip_path)
             .map_err(|e| format!("Failed creating zip {}: {e}", zip_path.display()))?;
         let mut zf = ZipWriter::new(file);
+        let dir_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
-        for (root_name, pack_dir) in &resolved_roots {
-            let mut entries: Vec<PathBuf> = WalkDir::new(pack_dir)
+        for (_kind, root_name, pack_dir) in &resolved_roots {
+            let root_dir_arc = format!("{root_name}/");
+            zf.add_directory(&root_dir_arc, dir_opts)
+                .map_err(|e| format!("Zip dir write error on {root_dir_arc}: {e}"))?;
+            included_dirs.push(root_dir_arc);
+
+            let mut dir_entries: Vec<PathBuf> = Vec::new();
+            let mut file_entries: Vec<PathBuf> = Vec::new();
+            for entry in WalkDir::new(pack_dir)
                 .into_iter()
                 .filter_entry(|e| {
                     if e.depth() == 0 {
@@ -1532,12 +1573,34 @@ pub fn package_upload_zip(
                     true
                 })
                 .filter_map(|e| e.ok())
-                .filter(|e| e.file_type().is_file())
-                .map(|e| e.into_path())
-                .collect();
-            entries.sort();
+            {
+                if entry.depth() == 0 {
+                    continue;
+                }
+                if entry.file_type().is_dir() {
+                    dir_entries.push(entry.into_path());
+                } else if entry.file_type().is_file() {
+                    file_entries.push(entry.into_path());
+                }
+            }
+            dir_entries.sort();
+            file_entries.sort();
 
-            for f in entries {
+            for d in dir_entries {
+                let Ok(rel) = d.strip_prefix(pack_dir) else {
+                    continue;
+                };
+                let rel_posix = path_to_posix(rel);
+                if rel_posix.is_empty() {
+                    continue;
+                }
+                let dir_arc = format!("{root_name}/{rel_posix}/");
+                zf.add_directory(&dir_arc, dir_opts)
+                    .map_err(|e| format!("Zip dir write error on {dir_arc}: {e}"))?;
+                included_dirs.push(dir_arc);
+            }
+
+            for f in file_entries {
                 let fname = f
                     .file_name()
                     .map(|s| s.to_string_lossy().into_owned())
@@ -1590,16 +1653,18 @@ pub fn package_upload_zip(
         .filter(|p| p.exists())
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
-    let pack_roots: Vec<String> = resolved_roots.into_iter().map(|(r, _)| r).collect();
+    let pack_roots: Vec<String> = resolved_roots.into_iter().map(|(_, r, _)| r).collect();
 
     Ok(json!({
         "ok": true,
         "zip_path": zip_path.to_string_lossy(),
         "version": [ver[0], ver[1], ver[2]],
         "pack_roots": pack_roots,
+        "dir_count": included_dirs.len(),
         "file_count": included_files.len(),
         "size_bytes": size_bytes,
         "testzip_passed": true,
+        "structure_warnings": structure_warnings,
         "remaining_old_zips": remaining_old,
         "removed_old_zips": removed_old,
     }))

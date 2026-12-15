@@ -40,6 +40,9 @@ fn texture_exists(tex_path: &str, res_packs: &[PathBuf]) -> bool {
 
 fn is_likely_vanilla_ref(r: &str) -> bool {
     let low = r.replace('\\', "/").to_lowercase();
+    if low.starts_with("textures/misc/") || low.starts_with("textures/models/armor/") {
+        return true;
+    }
     if low.starts_with("textures/entity/")
         || low.starts_with("textures/items/")
         || low.starts_with("textures/blocks/")

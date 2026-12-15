@@ -635,6 +635,26 @@ def validate_project(project_dir: Path) -> dict[str, Any]:
                                 f"modules[*].version {mod.get('version')} does not match header.version {hv}",
                             )
                         )
+            # NetEase Portal Error Code 24 (ResourcePackUnvalid) required pack folder checks
+            rel_pd = pd.relative_to(project_dir).as_posix()
+            if kind == "behavior" and not (pd / "entities").is_dir():
+                issues.append(
+                    _issue(
+                        "warning",
+                        "NETEASE-PACK-STRUCTURE-ERR24",
+                        rel_pd,
+                        "Behavior pack lacks an 'entities/' folder. NetEase Developer Portal upload audit (Error Code 24) requires 'entities/' inside behavior_pack_* even for script/item-only mods (add a minimal non-spawnable placeholder entity JSON).",
+                    )
+                )
+            elif kind == "resource" and not any((pd / sub).is_dir() for sub in ("textures", "shader", "shaders")):
+                issues.append(
+                    _issue(
+                        "warning",
+                        "NETEASE-PACK-STRUCTURE-ERR24",
+                        rel_pd,
+                        "Resource pack lacks a 'textures/' or 'shader/' folder. NetEase Developer Portal upload audit (Error Code 24) requires at least one.",
+                    )
+                )
 
     # Dual-pack version synchronization check
     if beh_versions and res_versions:

@@ -378,6 +378,8 @@ mod tests {
         let pkg = workspace::package_upload_zip(&proj, Some(&dir.path().join("zips")), None, false).unwrap();
         assert_eq!(pkg["pack_roots"], json!(["behavior_pack_main", "resource_pack_main"]));
         assert_eq!(pkg["testzip_passed"], true);
+        assert!(pkg["dir_count"].as_u64().unwrap() >= 3);
+        assert_eq!(pkg["structure_warnings"].as_array().unwrap().len(), 2);
 
         // Checkpoint create -> modify -> diff -> restore
         let cp_root = dir.path().join("cps");

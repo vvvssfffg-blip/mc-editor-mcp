@@ -785,11 +785,11 @@ def studio_get_project(project: str) -> str:
 
 
 @mcp.tool()
-def studio_launch_editor(project: str) -> str:
-    """Launch local MC_Editor.exe for the specified MCStudio project (path, work_id, or name)."""
+def studio_launch_editor(project: str, replace_existing: bool = False) -> str:
+    """Launch local MC_Editor.exe for the specified MCStudio project (path, work_id, or name). Detects single-instance conflicts; set replace_existing=True to save & replace an open editor."""
     try:
         proj_dir = resolve_project(project)
-        return _to_json(launch_editor_for_project(proj_dir))
+        return _to_json(launch_editor_for_project(proj_dir, replace_existing=replace_existing))
     except Exception as exc:
         return _to_json({"ok": False, "error": str(exc)})
 

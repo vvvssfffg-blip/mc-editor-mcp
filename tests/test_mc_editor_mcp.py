@@ -2060,13 +2060,109 @@ def test_v022_blank_white_hot_reload_and_model_auditor_fixes(running_bridge, tmp
     assert rep["ok"] is False
     assert rep["summary"]["duplicate_silhouettes"] == 0
     assert rep["summary"]["uv_out_of_bounds_models"] == 2
-    assert rep["summary"]["uv_overlap_models"] == 1
+    # v0.2.3: Per-Face UV palette/swatch sharing is intentional and must NOT false-positive as uv_overlap_models
+    assert rep["summary"]["uv_overlap_models"] == 0
     assert rep["summary"]["ground_clipping_models"] == 1
     ref_kinds = {(r["kind"], r["ref"]) for r in rep["broken_entity_refs"]}
     assert ("missing_animation", "animation.demo.missing") in ref_kinds
     assert ("missing_animation_controller", "controller.animation.demo.missing") in ref_kinds
     assert ("missing_render_controller", "controller.render.demo.missing") in ref_kinds
     assert ("missing_animation", "animation.humanoid.move") not in ref_kinds
+
+
+def test_v023_err24_zip_dirs_back_to_back_attachables_and_root_panel(running_bridge, tmp_path: Path):
+    """Covers v0.2.3 fixes: ERR24 structure warnings, explicit zip dir entries, back-to-back cubes, attachables, vanilla misc/armor textures, and custom root_panel."""
+    client: EditorBridgeClient = running_bridge["client"]
+
+    # 1. Back-to-back touching cubes (opposite normals at x=4) must NOT trigger Z-fighting;
+    #    attachables/*.json are audited and vanilla textures/misc/* + textures/models/armor/* are allowed
+    proj = tmp_path / "proj_v023"
+    bp = proj / "behavior_pack_v023"
+    rp = proj / "resource_pack_v023"
+    _write_manifest(bp, "data", "91919191-1111-4111-8111-111111111110")
+    _write_manifest(rp, "resources", "92929292-2222-4222-8222-222222222220")
+    (rp / "models" / "entity").mkdir(parents=True)
+    (rp / "attachables").mkdir(parents=True)
+    (rp / "models" / "entity" / "touching.geo.json").write_text(
+        json.dumps(
+            {
+                "format_version": "1.12.0",
+                "minecraft:geometry": [
+                    {
+                        "description": {"identifier": "geometry.demo_touching", "texture_width": 64, "texture_height": 64},
+                        "bones": [
+                            {
+                                "name": "body",
+                                "pivot": [0, 0, 0],
+                                "cubes": [
+                                    {"origin": [0, 0, 0], "size": [4, 4, 4], "uv": [0, 0]},
+                                    {"origin": [4, 0, 0], "size": [4, 4, 4], "uv": [0, 16]},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (rp / "attachables" / "sword.json").write_text(
+        json.dumps(
+            {
+                "format_version": "1.10.0",
+                "minecraft:attachable": {
+                    "description": {
+                        "identifier": "demo:sword",
+                        "geometry": {"default": "geometry.demo_touching"},
+                        "textures": {
+                            "enchanted": "textures/misc/enchanted_item_glint",
+                            "armor": "textures/models/armor/diamond_1",
+                            "missing_custom": "textures/entity/demo/not_found",
+                        },
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    rep = client.call("audit_models", {"project_path": str(proj)})
+    assert rep["summary"]["coplanar_z_fighting_pairs"] == 0
+    ref_list = [(r["kind"], r["ref"]) for r in rep["broken_entity_refs"]]
+    assert ("missing_texture", "textures/entity/demo/not_found") in ref_list
+    assert ("missing_texture", "textures/misc/enchanted_item_glint") not in ref_list
+    assert ("missing_texture", "textures/models/armor/diamond_1") not in ref_list
+
+    # 2. ERR24 validator warnings + package_upload_zip explicit directory entries & structure_warnings
+    val = validate_project(proj)
+    err24_issues = [i for i in val["warnings"] if i["rule"] == "NETEASE-PACK-STRUCTURE-ERR24"]
+    assert len(err24_issues) == 2
+
+    pkg = package_upload_zip(proj, output_dir=tmp_path / "zips")
+    assert pkg["dir_count"] >= 4
+    assert len(pkg["structure_warnings"]) == 2
+    with zipfile.ZipFile(pkg["zip_path"]) as zf:
+        names = zf.namelist()
+        assert "behavior_pack_v023/" in names
+        assert "resource_pack_v023/" in names
+        assert "resource_pack_v023/attachables/" in names
+
+    # 3. create_ui_screen_json preserves custom root_panel properties and appends unmounted controls
+    ui_res = create_ui_screen_json(
+        proj,
+        "custom_rp_ui",
+        namespace="demo_rp",
+        controls={
+            "root_panel": {"type": "panel", "size": [200, 120], "controls": [{"inner@demo_rp.inner": {}}]},
+            "inner": {"type": "label", "text": "keep"},
+            "extra_btn": {"type": "button"},
+        },
+    )
+    ui_doc = json.loads(Path(ui_res["ui_file"]).read_text(encoding="utf-8"))
+    assert ui_doc["root_panel"]["size"] == [200, 120]
+    assert ui_doc["root_panel"]["controls"] == [
+        {"inner@demo_rp.inner": {}},
+        {"extra_btn@demo_rp.extra_btn": {}},
+    ]
 
 
 # =============================================================================

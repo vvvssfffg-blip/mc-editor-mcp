@@ -1558,6 +1558,32 @@ pub fn validate_project(project_dir: &Path) -> Value {
                     ));
                 }
             }
+            // NetEase Portal Error Code 24 (ResourcePackUnvalid) required pack folder checks
+            let rel_pd = pd
+                .strip_prefix(project_dir)
+                .map(path_to_posix)
+                .unwrap_or_else(|_| pd.to_string_lossy().into_owned());
+            if kind == "behavior" && !pd.join("entities").is_dir() {
+                issues.push(issue(
+                    "warning",
+                    "NETEASE-PACK-STRUCTURE-ERR24",
+                    &rel_pd,
+                    "Behavior pack lacks an 'entities/' folder. NetEase Developer Portal upload audit (Error Code 24) requires 'entities/' inside behavior_pack_* even for script/item-only mods (add a minimal non-spawnable placeholder entity JSON).",
+                    None,
+                ));
+            } else if kind == "resource"
+                && !pd.join("textures").is_dir()
+                && !pd.join("shader").is_dir()
+                && !pd.join("shaders").is_dir()
+            {
+                issues.push(issue(
+                    "warning",
+                    "NETEASE-PACK-STRUCTURE-ERR24",
+                    &rel_pd,
+                    "Resource pack lacks a 'textures/' or 'shader/' folder. NetEase Developer Portal upload audit (Error Code 24) requires at least one.",
+                    None,
+                ));
+            }
         }
     }
 

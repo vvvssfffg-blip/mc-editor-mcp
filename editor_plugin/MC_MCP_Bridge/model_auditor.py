@@ -80,7 +80,7 @@ def _quads_coplanar_overlap(q1, q2, eps_plane=0.035, eps_ov=0.008):
             bb1[3] + eps_plane < bb2[2] or bb2[3] + eps_plane < bb1[2] or
             bb1[5] + eps_plane < bb2[4] or bb2[5] + eps_plane < bb1[4]):
         return False
-    if abs(_vdot(n1, n2)) < 0.994:
+    if _vdot(n1, n2) < 0.994:
         return False
     if abs(_vdot(n1, _vsub(pts2[0], pts1[0]))) >= eps_plane:
         return False
@@ -214,7 +214,8 @@ def audit_single_geometry(gid, tex_w, tex_h, bones, eps_plane=0.035):
                         uv_overlaps.append({"bone": bname, "cube_a": hit_other, "cube_b": cube_idx})
             elif isinstance(uv, dict):
                 # Per-face UV check (Bedrock 1.12+ {"north": {"uv": [u, v], "uv_size": [uw, vh]}, ...})
-                hit_other = None
+                # Note: Intentional palette/swatch UV sharing across faces is standard in Per-Face UV,
+                # so only validate out-of-bounds UVs here (not Box-UV overlap collisions).
                 for fname, fobj in uv.items():
                     if not isinstance(fobj, dict):
                         continue
@@ -233,23 +234,6 @@ def audit_single_geometry(gid, tex_w, tex_h, bones, eps_plane=0.035):
                             "bone": bname, "cube": cube_idx, "face": fname,
                             "uv": [umin, vmin], "uv_max": [umax, vmax], "tex": [tex_w, tex_h],
                         })
-                    elif check_uv_grid:
-                        ix0 = int(math.floor(umin + 1e-5))
-                        ix1 = int(math.ceil(umax - 1e-5))
-                        iy0 = int(math.floor(vmin + 1e-5))
-                        iy1 = int(math.ceil(vmax - 1e-5))
-                        face_key = (cube_idx, fname)
-                        for yy in range(iy0, iy1):
-                            for xx in range(ix0, ix1):
-                                prev = uv_owner.get((xx, yy))
-                                if prev is not None and prev != face_key and prev != cube_idx:
-                                    hit_other = prev
-                                    break
-                                uv_owner[(xx, yy)] = face_key
-                            if hit_other is not None:
-                                break
-                if hit_other is not None and len(uv_overlaps) < 10:
-                    uv_overlaps.append({"bone": bname, "cube_a": str(hit_other), "cube_b": cube_idx})
 
             x0, x1 = ox - inf, ox + w + inf
             y0, y1 = oy - inf, oy + h + inf
@@ -438,9 +422,11 @@ def audit_project_models(project_root, eps_plane=0.035):
                         else:
                             fingerprints[fp] = gid or rel
 
-        # Cross-check client .entity.json -> geometry & PNG texture dimensions
-        ent_dir = os.path.join(rp, "entity")
-        if os.path.isdir(ent_dir):
+        # Cross-check client .entity.json and attachables/*.json -> geometry, render_controllers & PNG texture dimensions
+        for sub_folder, root_key in (("entity", "minecraft:client_entity"), ("attachables", "minecraft:attachable")):
+            ent_dir = os.path.join(rp, sub_folder)
+            if not os.path.isdir(ent_dir):
+                continue
             for dirpath, _dirs, files in os.walk(ent_dir):
                 for fn in sorted(files):
                     if not fn.lower().endswith(".json"):
@@ -452,7 +438,7 @@ def audit_project_models(project_root, eps_plane=0.035):
                             edata = json.load(f)
                     except Exception:
                         continue
-                    desc = (edata.get("minecraft:client_entity") or {}).get("description") or {}
+                    desc = (edata.get(root_key) or {}).get("description") or {}
                     geos = desc.get("geometry") or {}
                     texs = desc.get("textures") or {}
                     default_geo_rep = None
@@ -496,6 +482,8 @@ def audit_project_models(project_root, eps_plane=0.035):
                         if not isinstance(tpath, str):
                             continue
                         norm = tpath.replace("\\", "/").lstrip("/")
+                        if norm.startswith(("textures/misc/", "textures/models/armor/")):
+                            continue
                         cands = [norm] if norm.lower().endswith((".png", ".tga")) else [norm + ".png", norm + ".tga"]
                         found = None
                         for c in cands:

@@ -238,17 +238,102 @@ def check_plugin_installation(editor_dir: Path | None = None) -> dict[str, Any]:
     }
 
 
-def launch_editor_for_project(project_dir: Path, editor_dir: Path | None = None) -> dict[str, Any]:
+def launch_editor_for_project(
+    project_dir: Path,
+    editor_dir: Path | None = None,
+    replace_existing: bool = False,
+) -> dict[str, Any]:
     """
     Launch MC_Editor.exe pointing at a project's studio.json (if present).
-    Note: Opening directly from MCStudio UI is still recommended when StudioPort sync is needed.
+    Detects NetEase MC_Editor single-instance constraint (不允许多开):
+    - If already running on the SAME project -> returns ok=True, already_running=True, same_project=True.
+    - If running on a DIFFERENT project and replace_existing=False -> returns ok=False with running project details.
+    - If replace_existing=True -> saves via bridge (best-effort), closes existing MC_Editor.exe, then launches target.
     """
+    import time
+    from .bridge_client import EditorBridgeClient
+
     ed = Path(editor_dir) if editor_dir else get_default_editor_dir()
     exe = ed / "MC_Editor.exe"
     if not exe.is_file():
         raise FileNotFoundError(f"MC_Editor.exe not found at {exe}")
 
     studio_json = project_dir / "studio.json"
+    target_work_id = project_dir.name
+    target_work_name = project_dir.name
+    if studio_json.is_file():
+        try:
+            sj = json.loads(studio_json.read_text(encoding="utf-8-sig"))
+            target_work_id = str(sj.get("Id") or target_work_id)
+            target_work_name = str(sj.get("EditName") or target_work_name)
+        except Exception:
+            pass
+
+    proc_st = get_process_status()
+    editor_procs = [p for p in proc_st.get("processes", []) if p.get("name") == "MC_Editor.exe"]
+    if editor_procs:
+        running_pid = editor_procs[0].get("pid")
+        running_work_id = None
+        running_work_name = None
+        running_port = None
+        bridge_client = EditorBridgeClient()
+        try:
+            for inst in bridge_client.list_instances(verify_health=False):
+                if inst.get("pid") == running_pid or not running_work_id:
+                    running_work_id = inst.get("work_id")
+                    running_work_name = inst.get("work_name")
+                    running_port = inst.get("port")
+        except Exception:
+            pass
+
+        same_proj = bool(running_work_id and running_work_id == target_work_id)
+        if same_proj:
+            return {
+                "ok": True,
+                "already_running": True,
+                "same_project": True,
+                "pid": running_pid,
+                "work_id": running_work_id,
+                "work_name": running_work_name,
+                "port": running_port,
+                "note": "MC_Editor.exe is already running for this project.",
+            }
+        if not replace_existing:
+            return {
+                "ok": False,
+                "already_running": True,
+                "same_project": False,
+                "running_pid": running_pid,
+                "running_work_id": running_work_id,
+                "running_work_name": running_work_name,
+                "target_work_id": target_work_id,
+                "target_work_name": target_work_name,
+                "error": (
+                    f"MC_Editor.exe does not allow multiple instances (不允许多开). "
+                    f"Another project is currently open (pid={running_pid}, work_id={running_work_id}, "
+                    f"work_name={running_work_name}). Close it first or pass replace_existing=True."
+                ),
+            }
+        # replace_existing=True: save open project via bridge (best-effort), then close existing MC_Editor.exe
+        if running_port:
+            try:
+                bridge_client.call("save_project", {}, port=int(running_port), timeout=5.0)
+            except Exception:
+                pass
+        for ep in editor_procs:
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(ep["pid"]), "/T", "/F"],
+                    capture_output=True,
+                    timeout=5,
+                )
+            except Exception:
+                pass
+        for _ in range(20):
+            time.sleep(0.25)
+            if not get_process_status().get("editor_running"):
+                break
+
     cmd = [str(exe)]
     if studio_json.is_file():
         cmd.append(str(studio_json))

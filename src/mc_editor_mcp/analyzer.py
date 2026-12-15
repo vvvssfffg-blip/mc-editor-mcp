@@ -92,6 +92,8 @@ def _texture_exists(tex_path: str, res_packs: list[Path]) -> bool:
 def _is_likely_vanilla_ref(ref: str) -> bool:
     """Avoid noisy false positives on well-known vanilla Bedrock texture/geometry/animation prefixes."""
     low = ref.replace("\\", "/").lower()
+    if low.startswith(("textures/misc/", "textures/models/armor/")):
+        return True
     if low.startswith(("textures/entity/", "textures/items/", "textures/blocks/", "textures/ui/", "textures/particle/particles")):
         # Still check custom namespace folder if present like textures/entity/my_mod/...
         parts = low.split("/")

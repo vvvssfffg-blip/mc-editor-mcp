@@ -340,7 +340,11 @@ pub fn check_plugin_installation(editor_dir: Option<&Path>) -> Value {
     })
 }
 
-pub fn launch_editor_for_project(project_dir: &Path, editor_dir: Option<&Path>) -> Result<Value, String> {
+pub fn launch_editor_for_project(
+    project_dir: &Path,
+    editor_dir: Option<&Path>,
+    replace_existing: bool,
+) -> Result<Value, String> {
     let ed = editor_dir
         .map(PathBuf::from)
         .unwrap_or_else(get_default_editor_dir);
@@ -350,6 +354,105 @@ pub fn launch_editor_for_project(project_dir: &Path, editor_dir: Option<&Path>) 
     }
 
     let studio_json = project_dir.join("studio.json");
+    let mut target_work_id = project_dir
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut target_work_name = target_work_id.clone();
+    if let Some(sj) = read_json_safe(&studio_json) {
+        if let Some(id) = sj.get("Id").and_then(|v| v.as_str()) {
+            if !id.is_empty() {
+                target_work_id = id.to_string();
+            }
+        }
+        if let Some(nm) = sj.get("EditName").and_then(|v| v.as_str()) {
+            if !nm.is_empty() {
+                target_work_name = nm.to_string();
+            }
+        }
+    }
+
+    // NetEase MC_Editor.exe strictly forbids multiple instances (不允许多开).
+    let proc_st = get_process_status();
+    let editor_pids: Vec<u64> = proc_st
+        .get("processes")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter(|p| p.get("name").and_then(|n| n.as_str()) == Some("MC_Editor.exe"))
+                .filter_map(|p| p.get("pid").and_then(|n| n.as_u64()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if !editor_pids.is_empty() {
+        let running_pid = editor_pids[0];
+        let bridge = crate::bridge_client::EditorBridgeClient::new(None);
+        let mut running_work_id: Option<String> = None;
+        let mut running_work_name: Option<String> = None;
+        let mut running_port: Option<u16> = None;
+        for inst in bridge.list_instances(false) {
+            let ipid = inst.get("pid").and_then(|v| v.as_u64()).unwrap_or(0);
+            if ipid == running_pid || running_work_id.is_none() {
+                running_work_id = inst.get("work_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+                running_work_name = inst.get("work_name").and_then(|v| v.as_str()).map(|s| s.to_string());
+                running_port = inst.get("port").and_then(|v| v.as_u64()).map(|p| p as u16);
+            }
+        }
+
+        let same_proj = running_work_id.as_deref() == Some(target_work_id.as_str());
+        if same_proj {
+            return Ok(json!({
+                "ok": true,
+                "already_running": true,
+                "same_project": true,
+                "pid": running_pid,
+                "work_id": running_work_id,
+                "work_name": running_work_name,
+                "port": running_port,
+                "note": "MC_Editor.exe is already running for this project.",
+            }));
+        }
+        if !replace_existing {
+            return Ok(json!({
+                "ok": false,
+                "already_running": true,
+                "same_project": false,
+                "running_pid": running_pid,
+                "running_work_id": running_work_id,
+                "running_work_name": running_work_name,
+                "target_work_id": target_work_id,
+                "target_work_name": target_work_name,
+                "error": format!(
+                    "MC_Editor.exe does not allow multiple instances (不允许多开). Another project is currently open (pid={running_pid}, work_id={running_work_id:?}, work_name={running_work_name:?}). Close it first or call studio_launch_editor with replace_existing=true."
+                ),
+            }));
+        }
+
+        // replace_existing=true: save via bridge (best-effort), then close existing MC_Editor.exe
+        if let Some(port) = running_port {
+            let _ = bridge.call("save_project", json!({}), Some(port), None, 5.0, "auto");
+        }
+        for pid in &editor_pids {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            if !get_process_status()
+                .get("editor_running")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                break;
+            }
+        }
+    }
+
     let mut cmd_vec = vec![exe.to_string_lossy().into_owned()];
     let mut cmd = Command::new(&exe);
     cmd.current_dir(&ed)
