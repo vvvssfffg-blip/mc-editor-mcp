@@ -464,5 +464,48 @@ mod tests {
             .filter(|b| b["category"] == "ui_circular_inherit")
             .count();
         assert_eq!(cycle_cnt, 1);
+
+        // Regression test: imported module constants in RegisterSystem + NetEase built-in custom shield controller
+        std::fs::write(
+            bp.join("pkg/cfg.py"),
+            "# -*- coding: utf-8 -*-\nNS = 'DemoNs'\nSRV_NAME = 'DemoSrv'\nSRV_CLS = 'pkg.srv.Srv'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            bp.join("pkg/reg_const.py"),
+            "# -*- coding: utf-8 -*-\nimport cfg\napi.RegisterSystem(cfg.NS, cfg.SRV_NAME, cfg.SRV_CLS)\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(rp.join("attachables")).unwrap();
+        std::fs::create_dir_all(rp.join("models/entity")).unwrap();
+        std::fs::create_dir_all(rp.join("textures/entity")).unwrap();
+        std::fs::write(
+            rp.join("models/entity/custom_shield.geo.json"),
+            r#"{"format_version":"1.16.0","minecraft:geometry":[{"description":{"identifier":"geometry.custom_shield","texture_width":128,"texture_height":128},"bones":[{"name":"shield","binding":"q.item_slot_to_bone_name(c.item_slot)","cubes":[{"origin":[-1,0,-1],"size":[2,2,2],"uv":[0,0]}]}]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(rp.join("textures/entity/custom_shield.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::write(
+            rp.join("attachables/custom_shield.json"),
+            r#"{"format_version":"1.10.0","minecraft:attachable":{"description":{"identifier":"demo:shield","materials":{"default":"entity_alphatest"},"textures":{"default":"textures/entity/custom_shield"},"geometry":{"default":"geometry.custom_shield"},"animations":{"wield":"controller.animation.default_custom_shield.wield"},"scripts":{"animate":["wield"]},"render_controllers":["controller.render.item_default"]}}}"#,
+        )
+        .unwrap();
+        let audit2 = analyzer::analyze_project_references(&proj);
+        let reg_sys = audit2["summary"]["registered_systems"].as_array().unwrap();
+        assert!(
+            reg_sys.iter().any(|s| s["namespace"] == "DemoNs"
+                && s["system_name"] == "DemoSrv"
+                && s["cls_path"] == "pkg.srv.Srv"
+                && s["class_found"] == true),
+            "Expected RegisterSystem via imported module constants to resolve: {:?}",
+            reg_sys
+        );
+        let shield_broken = audit2["broken_references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b["target"] == "controller.animation.default_custom_shield.wield")
+            .count();
+        assert_eq!(shield_broken, 0, "Built-in NetEase shield controller must not be flagged broken");
     }
 }

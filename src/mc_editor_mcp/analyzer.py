@@ -101,9 +101,11 @@ def _is_likely_vanilla_ref(ref: str) -> bool:
             return True
     if low.startswith(("geometry.humanoid", "geometry.player", "geometry.pig", "geometry.zombie", "geometry.skeleton", "geometry.creeper", "geometry.cow", "geometry.sheep", "geometry.chicken", "geometry.villager", "geometry.arrow", "geometry.item_sprite")):
         return True
-    if low.startswith(("controller.render.default", "controller.render.armor", "controller.render.item_default", "controller.render.player", "controller.render.zombie", "controller.render.cow")):
+    if low.startswith(("controller.render.default", "controller.render.armor", "controller.render.item_default", "controller.render.shield", "controller.render.player", "controller.render.zombie", "controller.render.cow")):
         return True
-    if low.startswith(("animation.humanoid.", "animation.common.", "animation.player.", "animation.quadruped.")):
+    if low.startswith(("controller.animation.default_custom_shield.", "controller.animation.shield.", "controller.animation.trident.", "controller.animation.bow.", "controller.animation.crossbow.", "controller.animation.spear.", "controller.animation.player.", "controller.animation.humanoid.")):
+        return True
+    if low.startswith(("animation.humanoid.", "animation.common.", "animation.player.", "animation.quadruped.", "animation.shield.", "animation.trident.", "animation.spyglass.", "animation.bow.", "animation.crossbow.", "animation.spear.")):
         return True
     return False
 
@@ -224,6 +226,79 @@ def _check_modmain_registrations(beh_packs: list[Path], project_dir: Path) -> tu
             reg_calls: list[tuple[int, str, str, str]] = []
             try:
                 tree = ast.parse(src_text, filename=rel_proj)
+                direct_consts: dict[str, str] = {}
+                mod_consts: dict[str, dict[str, str]] = {}
+
+                def _load_mod_consts_under(base: Path, dotted: str) -> dict[str, str] | None:
+                    parts_m = [p for p in dotted.split(".") if p]
+                    if not parts_m:
+                        return None
+                    cand_py = base.joinpath(*parts_m).with_suffix(".py")
+                    cand_init = base.joinpath(*parts_m, "__init__.py")
+                    tf = cand_py if cand_py.is_file() else (cand_init if cand_init.is_file() else None)
+                    if tf is None:
+                        return None
+                    try:
+                        mt = ast.parse(tf.read_text(encoding="utf-8", errors="replace"))
+                    except SyntaxError:
+                        return None
+                    out_c: dict[str, str] = {}
+                    for st in mt.body:
+                        if isinstance(st, ast.Assign) and isinstance(st.value, ast.Constant) and isinstance(st.value.value, str):
+                            for tgt in st.targets:
+                                if isinstance(tgt, ast.Name):
+                                    out_c[tgt.id] = st.value.value
+                    return out_c
+
+                def _load_mod_consts(dotted: str, level: int = 0) -> dict[str, str] | None:
+                    if level > 0:
+                        base = f.parent
+                        for _ in range(level - 1):
+                            base = base.parent
+                        return _load_mod_consts_under(base, dotted)
+                    res = _load_mod_consts_under(bp, dotted)
+                    if res is None:
+                        res = _load_mod_consts_under(f.parent, dotted)
+                    return res
+
+                for st in tree.body:
+                    if isinstance(st, ast.Assign) and isinstance(st.value, ast.Constant) and isinstance(st.value.value, str):
+                        for tgt in st.targets:
+                            if isinstance(tgt, ast.Name):
+                                direct_consts[tgt.id] = st.value.value
+                    elif isinstance(st, ast.Import):
+                        for al in st.names:
+                            local = al.asname or al.name.split(".", 1)[0]
+                            mc = _load_mod_consts(al.name, 0)
+                            if mc is not None:
+                                mod_consts[local] = mc
+                    elif isinstance(st, ast.ImportFrom):
+                        lvl = int(st.level or 0)
+                        if st.module:
+                            base_c = _load_mod_consts(st.module, lvl)
+                            for al in st.names:
+                                local = al.asname or al.name
+                                sub_c = _load_mod_consts(f"{st.module}.{al.name}", lvl)
+                                if sub_c is not None:
+                                    mod_consts[local] = sub_c
+                                elif base_c is not None and al.name in base_c:
+                                    direct_consts[local] = base_c[al.name]
+                        elif lvl > 0:
+                            for al in st.names:
+                                local = al.asname or al.name
+                                sub_c = _load_mod_consts(al.name, lvl)
+                                if sub_c is not None:
+                                    mod_consts[local] = sub_c
+
+                def _resolve_str(expr_node: ast.AST) -> str | None:
+                    if isinstance(expr_node, ast.Constant) and isinstance(expr_node.value, str):
+                        return expr_node.value
+                    if isinstance(expr_node, ast.Name):
+                        return direct_consts.get(expr_node.id)
+                    if isinstance(expr_node, ast.Attribute) and isinstance(expr_node.value, ast.Name):
+                        return mod_consts.get(expr_node.value.id, {}).get(expr_node.attr)
+                    return None
+
                 for node in ast.walk(tree):
                     if not isinstance(node, ast.Call):
                         continue
@@ -231,12 +306,12 @@ def _check_modmain_registrations(beh_packs: list[Path], project_dir: Path) -> tu
                         continue
                     if len(node.args) < 3:
                         continue
-                    cls_arg = node.args[2]
-                    if not (isinstance(cls_arg, ast.Constant) and isinstance(cls_arg.value, str)):
+                    cls_val = _resolve_str(node.args[2])
+                    if not cls_val:
                         continue
-                    ns_val = node.args[0].value if isinstance(node.args[0], ast.Constant) else "<dynamic>"
-                    sys_val = node.args[1].value if isinstance(node.args[1], ast.Constant) else "<dynamic>"
-                    reg_calls.append((node.lineno, str(ns_val), str(sys_val), cls_arg.value.strip()))
+                    ns_val = _resolve_str(node.args[0]) or "<dynamic>"
+                    sys_val = _resolve_str(node.args[1]) or "<dynamic>"
+                    reg_calls.append((node.lineno, str(ns_val), str(sys_val), cls_val.strip()))
             except SyntaxError:
                 # Fallback for valid Python 2.7 files containing `print "..."` etc.
                 for idx_ln, ln in enumerate(src_text.splitlines(), start=1):

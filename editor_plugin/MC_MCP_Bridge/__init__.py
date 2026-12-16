@@ -12,7 +12,7 @@ Architecture inspired by UE_MCP_Bridge:
 
 UUID = "a4f7c2e1-8b3d-4c5e-9a12-6f0e8d4b7c31"
 Name = "MC_MCP_Bridge"
-__version__ = "0.2.3"
+__version__ = "0.2.4"
 PROTOCOL_VERSION = "1.0"
 DEFAULT_PORT = 19877
 PORT_RANGE_END = 19910

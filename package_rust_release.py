@@ -9,7 +9,7 @@ import zipfile
 
 REPO = pathlib.Path(__file__).resolve().parent
 DIST_DIR = REPO / "dist"
-VERSION = "0.2.3"
+VERSION = "0.2.4"
 ROOT_NAME = "mc-editor-mcp-rust-win64"
 ZIP_PATH = DIST_DIR / f"{ROOT_NAME}-v{VERSION}.zip"
 
@@ -70,7 +70,7 @@ BAT_GEN_CFG = (
     "pause\r\n"
 )
 
-GUIDE_MD = """# MC Editor MCP (Rust 原生独立版 v0.2.3) — 跨电脑部署指南
+GUIDE_MD = """# MC Editor MCP (Rust 原生独立版 v0.2.4) — 跨电脑部署指南
 
 本压缩包为 **Windows x64 独立免环境版**：
 - **`mc-editor-mcp.exe`** 为静态链接 CRT 的原生 Rust 单文件，**不需要**在目标电脑安装 Rust、Python 或 VC++ 运行库；

@@ -2509,3 +2509,127 @@ def test_rust_mcp_binary_stdio_and_bridge_e2e(running_bridge):
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+def test_analyzer_and_model_auditor_attachable_and_const_regressions(tmp_path: Path):
+    """Regression coverage for:
+    1) RegisterSystem with imported module constants (e.g., config.SERVER_CLS)
+    2) Built-in NetEase shield animation controller (controller.animation.default_custom_shield.wield)
+    3) Handheld attachable geometries with bone binding exempt from entity ground-clipping false positives
+    4) Detailed cube index + plane distance in coplanar_pairs
+    """
+    from mc_editor_mcp import analyzer
+    import importlib.util
+
+    proj = tmp_path / "attachable_proj"
+    bp = proj / "behavior_packs" / "behavior_pack_demo"
+    rp = proj / "resource_packs" / "resource_pack_demo"
+    (bp / "myMod").mkdir(parents=True)
+    (rp / "attachables").mkdir(parents=True)
+    (rp / "models" / "entity").mkdir(parents=True)
+    (rp / "textures" / "entity").mkdir(parents=True)
+
+    (bp / "manifest.json").write_text(
+        json.dumps(
+            {
+                "format_version": 2,
+                "header": {"name": "bp", "uuid": "11111111-1111-1111-1111-111111111111", "version": [1, 0, 0]},
+                "modules": [{"type": "data", "uuid": "11111111-1111-1111-1111-111111111112", "version": [1, 0, 0]}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (rp / "manifest.json").write_text(
+        json.dumps(
+            {
+                "format_version": 2,
+                "header": {"name": "rp", "uuid": "22222222-2222-2222-2222-222222222221", "version": [1, 0, 0]},
+                "modules": [{"type": "resources", "uuid": "22222222-2222-2222-2222-222222222222", "version": [1, 0, 0]}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (bp / "myMod" / "config.py").write_text(
+        "# -*- coding: utf-8 -*-\nMOD_NS = 'MyMod'\nSRV_NAME = 'MySrv'\nSRV_CLS = 'myMod.srv.MySrv'\n",
+        encoding="utf-8",
+    )
+    (bp / "myMod" / "srv.py").write_text(
+        "# -*- coding: utf-8 -*-\nclass MySrv(object):\n    pass\n",
+        encoding="utf-8",
+    )
+    (bp / "myMod" / "modMain.py").write_text(
+        "# -*- coding: utf-8 -*-\nimport config\nserverApi.RegisterSystem(config.MOD_NS, config.SRV_NAME, config.SRV_CLS)\n",
+        encoding="utf-8",
+    )
+
+    # Create a minimal valid 128x128 PNG header
+    import struct
+    png_hdr = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 128, 128) + b"\x08\x06\x00\x00\x00"
+    (rp / "textures" / "entity" / "demo_shield.png").write_bytes(png_hdr)
+    (rp / "models" / "entity" / "demo_shield.geo.json").write_text(
+        json.dumps(
+            {
+                "format_version": "1.16.0",
+                "minecraft:geometry": [
+                    {
+                        "description": {
+                            "identifier": "geometry.demo_shield",
+                            "texture_width": 128,
+                            "texture_height": 128,
+                        },
+                        "bones": [
+                            {
+                                "name": "shield",
+                                "binding": "q.item_slot_to_bone_name(c.item_slot)",
+                                "cubes": [
+                                    {"origin": [-6, -5, -1], "size": [12, 22, 2], "uv": [0, 0]},
+                                    {"origin": [-4, -3, -1], "size": [8, 10, 2], "uv": [30, 0]},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (rp / "attachables" / "demo_shield.json").write_text(
+        json.dumps(
+            {
+                "format_version": "1.10.0",
+                "minecraft:attachable": {
+                    "description": {
+                        "identifier": "demo:shield",
+                        "materials": {"default": "entity_alphatest"},
+                        "textures": {"default": "textures/entity/demo_shield"},
+                        "geometry": {"default": "geometry.demo_shield"},
+                        "animations": {
+                            "wield": "controller.animation.default_custom_shield.wield",
+                        },
+                        "scripts": {"animate": ["wield"]},
+                        "render_controllers": ["controller.render.item_default"],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    res = analyzer.analyze_project_references(proj)
+    assert res["broken_ref_count"] == 0, f"Unexpected broken refs: {res['broken_references']}"
+    reg_sys = res["summary"]["registered_systems"]
+    assert len(reg_sys) == 1
+    assert reg_sys[0]["cls_path"] == "myMod.srv.MySrv"
+    assert reg_sys[0]["class_found"] is True
+
+    # Verify model_auditor attachable ground-clip exemption + detailed coplanar_pairs
+    auditor_path = Path(__file__).resolve().parent.parent / "editor_plugin" / "MC_MCP_Bridge" / "model_auditor.py"
+    spec = importlib.util.spec_from_file_location("test_model_auditor", str(auditor_path))
+    ma = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ma)
+    audit = ma.audit_project_models(str(proj))
+    assert audit["summary"]["ground_clipping_models"] == 0
+    assert audit["summary"]["broken_entity_refs"] == 0
+    assert audit["summary"]["coplanar_z_fighting_pairs"] >= 1
+    first_pair = audit["coplanar_details"][0]["pairs"][0]
+    assert "cube_a" in first_pair and "cube_b" in first_pair and "dist" in first_pair

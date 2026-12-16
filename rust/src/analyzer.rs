@@ -70,13 +70,28 @@ fn is_likely_vanilla_ref(r: &str) -> bool {
         "controller.render.default",
         "controller.render.armor",
         "controller.render.item_default",
+        "controller.render.shield",
         "controller.render.player",
         "controller.render.zombie",
         "controller.render.cow",
+        "controller.animation.default_custom_shield.",
+        "controller.animation.shield.",
+        "controller.animation.trident.",
+        "controller.animation.bow.",
+        "controller.animation.crossbow.",
+        "controller.animation.spear.",
+        "controller.animation.player.",
+        "controller.animation.humanoid.",
         "animation.humanoid.",
         "animation.common.",
         "animation.player.",
         "animation.quadruped.",
+        "animation.shield.",
+        "animation.trident.",
+        "animation.spyglass.",
+        "animation.bow.",
+        "animation.crossbow.",
+        "animation.spear.",
     ] {
         if low.starts_with(prefix) {
             return true;
@@ -224,9 +239,144 @@ fn file_defines_class(target_file: &Path, cls_name: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn collect_top_level_str_consts(stmts: &[Stmt]) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for s in stmts {
+        if let Stmt::Assign(a) = s {
+            if let Expr::Constant(cc) = a.value.as_ref() {
+                if let Constant::Str(ref val) = cc.value {
+                    for tgt in &a.targets {
+                        if let Expr::Name(n) = tgt {
+                            map.insert(n.id.to_string(), val.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+fn load_imported_const_maps(
+    stmts: &[Stmt],
+    bp: &Path,
+    cur_dir: &Path,
+) -> (HashMap<String, String>, HashMap<String, HashMap<String, String>>) {
+    let mut direct_consts = collect_top_level_str_consts(stmts);
+    let mut mod_consts: HashMap<String, HashMap<String, String>> = HashMap::new();
+
+    fn load_module_consts_under(base: &Path, dotted: &str) -> Option<HashMap<String, String>> {
+        let mut p = base.to_path_buf();
+        for seg in dotted.split('.') {
+            if seg.is_empty() {
+                return None;
+            }
+            p.push(seg);
+        }
+        let py = p.with_extension("py");
+        let init_py = p.join("__init__.py");
+        let target = if py.is_file() {
+            py
+        } else if init_py.is_file() {
+            init_py
+        } else {
+            return None;
+        };
+        let raw = std::fs::read(&target).ok()?;
+        let src = String::from_utf8_lossy(&raw);
+        let clean = src.strip_prefix('\u{feff}').unwrap_or(&src);
+        let suite = ast::Suite::parse(clean, "<const>").ok()?;
+        Some(collect_top_level_str_consts(&suite))
+    }
+
+    fn load_module_consts(bp: &Path, cur_dir: &Path, dotted: &str, level: usize) -> Option<HashMap<String, String>> {
+        if level > 0 {
+            let mut base = cur_dir.to_path_buf();
+            for _ in 1..level {
+                base = base.parent()?.to_path_buf();
+            }
+            return load_module_consts_under(&base, dotted);
+        }
+        load_module_consts_under(bp, dotted).or_else(|| load_module_consts_under(cur_dir, dotted))
+    }
+
+    for s in stmts {
+        match s {
+            Stmt::Import(imp) => {
+                for alias in &imp.names {
+                    let mod_name = alias.name.as_str();
+                    let local_name = alias
+                        .asname
+                        .as_ref()
+                        .map(|a| a.as_str())
+                        .unwrap_or_else(|| mod_name.split('.').next().unwrap_or(mod_name));
+                    if let Some(m) = load_module_consts(bp, cur_dir, mod_name, 0) {
+                        mod_consts.insert(local_name.to_string(), m);
+                    }
+                }
+            }
+            Stmt::ImportFrom(imp) => {
+                let level = imp.level.map(|l| l.to_usize()).unwrap_or(0);
+                if let Some(ref base_mod) = imp.module {
+                    let base_str = base_mod.as_str();
+                    let base_consts = load_module_consts(bp, cur_dir, base_str, level);
+                    for alias in &imp.names {
+                        let name = alias.name.as_str();
+                        let local = alias.asname.as_ref().map(|a| a.as_str()).unwrap_or(name);
+                        let sub_dotted = format!("{base_str}.{name}");
+                        if let Some(sub_m) = load_module_consts(bp, cur_dir, &sub_dotted, level) {
+                            mod_consts.insert(local.to_string(), sub_m);
+                        } else if let Some(ref bm) = base_consts {
+                            if let Some(val) = bm.get(name) {
+                                direct_consts.insert(local.to_string(), val.clone());
+                            }
+                        }
+                    }
+                } else if level > 0 {
+                    for alias in &imp.names {
+                        let name = alias.name.as_str();
+                        let local = alias.asname.as_ref().map(|a| a.as_str()).unwrap_or(name);
+                        if let Some(sub_m) = load_module_consts(bp, cur_dir, name, level) {
+                            mod_consts.insert(local.to_string(), sub_m);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (direct_consts, mod_consts)
+}
+
+fn resolve_str_expr(
+    e: &Expr,
+    direct: &HashMap<String, String>,
+    mods: &HashMap<String, HashMap<String, String>>,
+) -> Option<String> {
+    match e {
+        Expr::Constant(cc) => match &cc.value {
+            Constant::Str(s) => Some(s.clone()),
+            _ => None,
+        },
+        Expr::Name(n) => direct.get(n.id.as_str()).cloned(),
+        Expr::Attribute(a) => {
+            if let Expr::Name(base) = a.value.as_ref() {
+                mods.get(base.id.as_str())
+                    .and_then(|m| m.get(a.attr.as_str()))
+                    .cloned()
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 fn collect_register_calls_in_stmts(
     stmts: &[Stmt],
     line_starts: &[usize],
+    direct: &HashMap<String, String>,
+    mods: &HashMap<String, HashMap<String, String>>,
     out: &mut Vec<(usize, String, String, String)>,
 ) {
     fn line_of(starts: &[usize], off: usize) -> usize {
@@ -236,78 +386,72 @@ fn collect_register_calls_in_stmts(
         }
     }
 
-    fn walk_expr(e: &Expr, starts: &[usize], out: &mut Vec<(usize, String, String, String)>) {
+    fn walk_expr(
+        e: &Expr,
+        starts: &[usize],
+        direct: &HashMap<String, String>,
+        mods: &HashMap<String, HashMap<String, String>>,
+        out: &mut Vec<(usize, String, String, String)>,
+    ) {
         match e {
             Expr::Call(c) => {
                 if let Expr::Attribute(a) = c.func.as_ref() {
                     if a.attr.as_str() == "RegisterSystem" && c.args.len() >= 3 {
-                        if let Expr::Constant(cc) = &c.args[2] {
-                            if let Constant::Str(ref cls_path) = cc.value {
-                                let ns = match &c.args[0] {
-                                    Expr::Constant(x) => match &x.value {
-                                        Constant::Str(s) => s.clone(),
-                                        _ => "<dynamic>".into(),
-                                    },
-                                    _ => "<dynamic>".into(),
-                                };
-                                let sys = match &c.args[1] {
-                                    Expr::Constant(x) => match &x.value {
-                                        Constant::Str(s) => s.clone(),
-                                        _ => "<dynamic>".into(),
-                                    },
-                                    _ => "<dynamic>".into(),
-                                };
-                                let ln = line_of(starts, usize::from(c.range().start()));
-                                out.push((ln, ns, sys, cls_path.trim().to_string()));
-                            }
+                        if let Some(cls_path) = resolve_str_expr(&c.args[2], direct, mods) {
+                            let ns = resolve_str_expr(&c.args[0], direct, mods)
+                                .unwrap_or_else(|| "<dynamic>".into());
+                            let sys = resolve_str_expr(&c.args[1], direct, mods)
+                                .unwrap_or_else(|| "<dynamic>".into());
+                            let ln = line_of(starts, usize::from(c.range().start()));
+                            out.push((ln, ns, sys, cls_path.trim().to_string()));
                         }
                     }
                 }
-                walk_expr(&c.func, starts, out);
+                walk_expr(&c.func, starts, direct, mods, out);
                 for arg in &c.args {
-                    walk_expr(arg, starts, out);
+                    walk_expr(arg, starts, direct, mods, out);
                 }
                 for kw in &c.keywords {
-                    walk_expr(&kw.value, starts, out);
+                    walk_expr(&kw.value, starts, direct, mods, out);
                 }
             }
             Expr::BoolOp(b) => {
                 for v in &b.values {
-                    walk_expr(v, starts, out);
+                    walk_expr(v, starts, direct, mods, out);
                 }
             }
             Expr::BinOp(b) => {
-                walk_expr(&b.left, starts, out);
-                walk_expr(&b.right, starts, out);
+                walk_expr(&b.left, starts, direct, mods, out);
+                walk_expr(&b.right, starts, direct, mods, out);
             }
-            Expr::UnaryOp(u) => walk_expr(&u.operand, starts, out),
+            Expr::UnaryOp(u) => walk_expr(&u.operand, starts, direct, mods, out),
             Expr::IfExp(i) => {
-                walk_expr(&i.test, starts, out);
-                walk_expr(&i.body, starts, out);
-                walk_expr(&i.orelse, starts, out);
+                walk_expr(&i.test, starts, direct, mods, out);
+                walk_expr(&i.body, starts, direct, mods, out);
+                walk_expr(&i.orelse, starts, direct, mods, out);
             }
             Expr::List(l) => {
                 for x in &l.elts {
-                    walk_expr(x, starts, out);
+                    walk_expr(x, starts, direct, mods, out);
                 }
             }
             Expr::Tuple(t) => {
                 for x in &t.elts {
-                    walk_expr(x, starts, out);
+                    walk_expr(x, starts, direct, mods, out);
                 }
             }
             Expr::Dict(d) => {
                 for k in d.keys.iter().flatten() {
-                    walk_expr(k, starts, out);
+                    walk_expr(k, starts, direct, mods, out);
                 }
                 for v in &d.values {
-                    walk_expr(v, starts, out);
+                    walk_expr(v, starts, direct, mods, out);
                 }
             }
-            Expr::Attribute(a) => walk_expr(&a.value, starts, out),
+            Expr::Attribute(a) => walk_expr(&a.value, starts, direct, mods, out),
             Expr::Subscript(s) => {
-                walk_expr(&s.value, starts, out);
-                walk_expr(&s.slice, starts, out);
+                walk_expr(&s.value, starts, direct, mods, out);
+                walk_expr(&s.slice, starts, direct, mods, out);
             }
             _ => {}
         }
@@ -315,36 +459,36 @@ fn collect_register_calls_in_stmts(
 
     for s in stmts {
         match s {
-            Stmt::FunctionDef(f) => collect_register_calls_in_stmts(&f.body, line_starts, out),
-            Stmt::AsyncFunctionDef(f) => collect_register_calls_in_stmts(&f.body, line_starts, out),
-            Stmt::ClassDef(c) => collect_register_calls_in_stmts(&c.body, line_starts, out),
+            Stmt::FunctionDef(f) => collect_register_calls_in_stmts(&f.body, line_starts, direct, mods, out),
+            Stmt::AsyncFunctionDef(f) => collect_register_calls_in_stmts(&f.body, line_starts, direct, mods, out),
+            Stmt::ClassDef(c) => collect_register_calls_in_stmts(&c.body, line_starts, direct, mods, out),
             Stmt::If(i) => {
-                collect_register_calls_in_stmts(&i.body, line_starts, out);
-                collect_register_calls_in_stmts(&i.orelse, line_starts, out);
+                collect_register_calls_in_stmts(&i.body, line_starts, direct, mods, out);
+                collect_register_calls_in_stmts(&i.orelse, line_starts, direct, mods, out);
             }
             Stmt::For(f) => {
-                collect_register_calls_in_stmts(&f.body, line_starts, out);
-                collect_register_calls_in_stmts(&f.orelse, line_starts, out);
+                collect_register_calls_in_stmts(&f.body, line_starts, direct, mods, out);
+                collect_register_calls_in_stmts(&f.orelse, line_starts, direct, mods, out);
             }
             Stmt::While(w) => {
-                collect_register_calls_in_stmts(&w.body, line_starts, out);
-                collect_register_calls_in_stmts(&w.orelse, line_starts, out);
+                collect_register_calls_in_stmts(&w.body, line_starts, direct, mods, out);
+                collect_register_calls_in_stmts(&w.orelse, line_starts, direct, mods, out);
             }
-            Stmt::With(w) => collect_register_calls_in_stmts(&w.body, line_starts, out),
+            Stmt::With(w) => collect_register_calls_in_stmts(&w.body, line_starts, direct, mods, out),
             Stmt::Try(t) => {
-                collect_register_calls_in_stmts(&t.body, line_starts, out);
+                collect_register_calls_in_stmts(&t.body, line_starts, direct, mods, out);
                 for h in &t.handlers {
                     let ast::ExceptHandler::ExceptHandler(eh) = h;
-                    collect_register_calls_in_stmts(&eh.body, line_starts, out);
+                    collect_register_calls_in_stmts(&eh.body, line_starts, direct, mods, out);
                 }
-                collect_register_calls_in_stmts(&t.orelse, line_starts, out);
-                collect_register_calls_in_stmts(&t.finalbody, line_starts, out);
+                collect_register_calls_in_stmts(&t.orelse, line_starts, direct, mods, out);
+                collect_register_calls_in_stmts(&t.finalbody, line_starts, direct, mods, out);
             }
-            Stmt::Expr(e) => walk_expr(&e.value, line_starts, out),
-            Stmt::Assign(a) => walk_expr(&a.value, line_starts, out),
+            Stmt::Expr(e) => walk_expr(&e.value, line_starts, direct, mods, out),
+            Stmt::Assign(a) => walk_expr(&a.value, line_starts, direct, mods, out),
             Stmt::Return(r) => {
                 if let Some(ref v) = r.value {
-                    walk_expr(v, line_starts, out);
+                    walk_expr(v, line_starts, direct, mods, out);
                 }
             }
             _ => {}
@@ -404,7 +548,9 @@ fn check_modmain_registrations(beh_packs: &[PathBuf], project_dir: &Path) -> (Ve
                 }
             }
             if let Ok(suite) = ast::Suite::parse(src_clean, &rel_proj) {
-                collect_register_calls_in_stmts(&suite, &starts, &mut reg_calls);
+                let cur_dir = f.parent().unwrap_or(bp);
+                let (direct_consts, mod_consts) = load_imported_const_maps(&suite, bp, cur_dir);
+                collect_register_calls_in_stmts(&suite, &starts, &direct_consts, &mod_consts, &mut reg_calls);
             } else {
                 // Python 2.7 fallback
                 let re = reg_sys_re();

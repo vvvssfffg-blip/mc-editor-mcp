@@ -293,6 +293,10 @@ def audit_single_geometry(gid, tex_w, tex_h, bones, eps_plane=0.035):
             pm_fp,
         ))
 
+    is_attachable_geo = any(
+        isinstance(b, dict) and bool(b.get("binding"))
+        for b in bones
+    )
     coplanar_pairs = []
     n_cubes = len(cube_quads)
     for i in range(n_cubes):
@@ -301,7 +305,14 @@ def audit_single_geometry(gid, tex_w, tex_h, bones, eps_plane=0.035):
             for q1 in cube_quads[i][1]:
                 for q2 in cube_quads[j][1]:
                     if _quads_coplanar_overlap(q1, q2, eps_plane=eps_plane, eps_ov=0.008):
-                        coplanar_pairs.append([cube_quads[i][0], cube_quads[j][0]])
+                        dist = abs(_vdot(q1[2], _vsub(q2[1][0], q1[1][0])))
+                        coplanar_pairs.append({
+                            "bone_a": cube_quads[i][0],
+                            "cube_a": i,
+                            "bone_b": cube_quads[j][0],
+                            "cube_b": j,
+                            "dist": round(dist, 4),
+                        })
                         hit = True
                         break
                 if hit:
@@ -312,8 +323,9 @@ def audit_single_geometry(gid, tex_w, tex_h, bones, eps_plane=0.035):
         "identifier": gid,
         "cube_count": n_cubes,
         "texture_size": [tex_w, tex_h],
+        "is_attachable": is_attachable_geo,
         "min_y": round(min_y, 3) if min_y is not None else 0.0,
-        "ground_clip": (min_y is not None and min_y < -0.15),
+        "ground_clip": (not is_attachable_geo and min_y is not None and min_y < -0.15),
         "coplanar_count": len(coplanar_pairs),
         "coplanar_pairs": coplanar_pairs[:10],
         "uv_oob_count": len(uv_oob),
@@ -445,6 +457,9 @@ def audit_project_models(project_root, eps_plane=0.035):
                     for gkey, gid in geos.items():
                         if isinstance(gid, str) and gid.startswith("geometry."):
                             if gid in geo_by_id:
+                                if sub_folder == "attachables":
+                                    geo_by_id[gid]["is_attachable"] = True
+                                    geo_by_id[gid]["ground_clip"] = False
                                 if gkey == "default":
                                     default_geo_rep = geo_by_id[gid]
                             elif not gid.startswith(("geometry.humanoid", "geometry.player", "geometry.pig", "geometry.cow")):
@@ -455,11 +470,33 @@ def audit_project_models(project_root, eps_plane=0.035):
                             if not isinstance(aid, str):
                                 continue
                             if aid.startswith("animation.") and not aid.startswith(
-                                ("animation.common.", "animation.humanoid.", "animation.player.", "animation.quadruped.")
+                                (
+                                    "animation.common.",
+                                    "animation.humanoid.",
+                                    "animation.player.",
+                                    "animation.quadruped.",
+                                    "animation.shield.",
+                                    "animation.trident.",
+                                    "animation.spyglass.",
+                                    "animation.bow.",
+                                    "animation.crossbow.",
+                                    "animation.spear.",
+                                )
                             ):
                                 if known_animations and aid not in known_animations:
                                     broken_entity_refs.append({"file": rel, "kind": "missing_animation", "ref": aid})
-                            elif aid.startswith("controller.animation."):
+                            elif aid.startswith("controller.animation.") and not aid.startswith(
+                                (
+                                    "controller.animation.default_custom_shield.",
+                                    "controller.animation.shield.",
+                                    "controller.animation.trident.",
+                                    "controller.animation.bow.",
+                                    "controller.animation.crossbow.",
+                                    "controller.animation.spear.",
+                                    "controller.animation.player.",
+                                    "controller.animation.humanoid.",
+                                )
+                            ):
                                 if known_anim_controllers and aid not in known_anim_controllers:
                                     broken_entity_refs.append({"file": rel, "kind": "missing_animation_controller", "ref": aid})
                     rcs = desc.get("render_controllers") or []
@@ -471,6 +508,7 @@ def audit_project_models(project_root, eps_plane=0.035):
                                     "controller.render.default",
                                     "controller.render.armor",
                                     "controller.render.item_default",
+                                    "controller.render.shield",
                                     "controller.render.player",
                                     "controller.render.zombie",
                                     "controller.render.cow",
